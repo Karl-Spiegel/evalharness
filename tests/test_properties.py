@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
 from evalharness.cli import run
@@ -29,7 +29,9 @@ def record_schema() -> Schema:
     return load_schema(RECORD_SCHEMA)
 
 
-def _json_record(record: Record, arm: str, response: str | None) -> dict[str, Json]:
+def _json_record(
+    record: Record, arm: str, response: str | None, *, gating: set[str]
+) -> dict[str, Json]:
     return {
         "schema_version": "1",
         "case_id": record.case_id,
@@ -40,7 +42,7 @@ def _json_record(record: Record, arm: str, response: str | None) -> dict[str, Js
         "criteria": {
             name: {
                 "verdict": verdict,
-                "gating": name == "correctness",
+                "gating": name in gating,
                 "reason": None,
                 "graded": None,
             }
@@ -92,6 +94,7 @@ def _headline_records(arm: str, verdicts: list[Verdict]) -> list[dict[str, Json]
             Record(str(i), 0, verdict, {"correctness": verdict}),
             arm,
             None if verdict == "unscored" else "answer",
+            gating={"correctness"},
         )
         for i, verdict in enumerate(verdicts)
     ]
@@ -169,26 +172,34 @@ def test_case_flips_are_unchanged_when_each_verdict_repeats(
 
 
 @st.composite
-def _read_sample(draw: st.DrawFn) -> tuple[dict[str, Json], Record]:
+def _read_sample(draw: st.DrawFn) -> tuple[Record, str | None, set[str]]:
     case_id = draw(st.text(min_size=1))
     repeat = draw(st.integers(min_value=0))
     response = draw(st.none() | st.text())
     overall: Verdict = "unscored" if response is None else draw(_VERDICTS)
+    gating_name = draw(st.text(min_size=1))
     criteria = draw(st.dictionaries(st.text(), _VERDICTS))
     if response is None:
         criteria = dict.fromkeys(criteria, overall)
-    criteria["correctness"] = overall
-    expected = Record(case_id, repeat, overall, criteria)
-    return _json_record(expected, "A", response), expected
+    criteria[gating_name] = overall
+    return Record(case_id, repeat, overall, criteria), response, {gating_name}
 
 
 # Each example overwrites the file in the test's temporary directory.
 @settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
 @given(sample=_read_sample())
+@example(
+    sample=(
+        Record("mixed-verdicts", 0, "fail", {"correctness": "pass", "completeness": "fail"}),
+        "answer",
+        {"correctness", "completeness"},
+    )
+)
 def test_load_records_preserves_verdict_fields(
-    tmp_path: Path, record_schema: Schema, sample: tuple[dict[str, Json], Record]
+    tmp_path: Path, record_schema: Schema, sample: tuple[Record, str | None, set[str]]
 ) -> None:
-    row, expected = sample
+    expected, response, gating = sample
+    row = _json_record(expected, "A", response, gating=gating)
     path = tmp_path / "record.jsonl"
     _write_jsonl(path, [row], record_schema)
 
