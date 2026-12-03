@@ -30,6 +30,7 @@ dev = [
   "pytest-socket>=0.8.1",
   "deptry>=0.25.1",
   "poethepoet>=0.48.0",
+  "hypothesis>=6.170.27",
 ]
 
 [build-system]
