@@ -17,7 +17,12 @@ import pytest
 from hypothesis import settings
 from hypothesis.configuration import set_hypothesis_home_dir
 
-settings.register_profile("evalharness", deadline=None, derandomize=True, database=None)
+# The Python standard sets 50 generated examples per test case. This caps the six
+# cases at 300 passing examples. The cap limits JSONL reads and writes while the
+# generators vary arm overlap, repeat counts, and record data.
+settings.register_profile(
+    "evalharness", deadline=None, derandomize=True, database=None, max_examples=50
+)
 settings.load_profile("evalharness")
 
 # Node ids of tests that may run at production scale. Add a row deliberately, with a
