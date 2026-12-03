@@ -8,7 +8,7 @@ criterion is `pass` or `fail`. A quantity with no input renders `n/a`, never `0`
 
 import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -68,36 +68,44 @@ def load_records(path: Path, schema: Schema) -> list[Record]:
     """Return the records in a JSONL file, one per non-blank line.
 
     Raises:
-        RecordFileError: when the file cannot be read, a line is not JSON, a line fails the
-            schema, or two lines hold the same case and repeat. The message names the file
-            and the line number.
+        RecordFileError: when a read, UTF-8 decoding, JSON parsing, or schema check fails.
+            Duplicate case and repeat pairs also cause this error. The message names the file
+            and the line number for line errors.
     """
+    records: list[Record] = []
+    seen: dict[tuple[str, int], int] = {}
     try:
-        text = path.read_text(encoding="utf-8")
+        with path.open("rb") as file:
+            for n, raw in enumerate(file, 1):
+                try:
+                    line = raw.decode("utf-8")
+                except UnicodeDecodeError as e:
+                    msg = f"{path}:{n}: invalid UTF-8: {e.reason}"
+                    raise RecordFileError(msg) from e
+                if not line.strip():
+                    continue
+                try:
+                    value: Json = json.loads(line)
+                except json.JSONDecodeError as e:
+                    msg = f"{path}:{n}: not JSON: {e.msg}"
+                    raise RecordFileError(msg) from e
+                errors = validate(value, schema)
+                if errors:
+                    msg = f"{path}:{n}: " + "; ".join(errors)
+                    raise RecordFileError(msg)
+                record = _record(value)
+                key = (record.case_id, record.repeat)
+                if key in seen:
+                    msg = (
+                        f"{path}:{n}: duplicate of line {seen[key]} "
+                        f"(case {record.case_id!r}, repeat {record.repeat})"
+                    )
+                    raise RecordFileError(msg)
+                seen[key] = n
+                records.append(record)
     except OSError as e:
         msg = f"{path}: {e.strerror}"
         raise RecordFileError(msg) from e
-    records: list[Record] = []
-    seen: dict[tuple[str, int], int] = {}
-    for n, line in enumerate(text.splitlines(), 1):
-        if not line.strip():
-            continue
-        try:
-            value: Json = json.loads(line)
-        except json.JSONDecodeError as e:
-            msg = f"{path}:{n}: not JSON: {e.msg}"
-            raise RecordFileError(msg) from e
-        errors = validate(value, schema)
-        if errors:
-            msg = f"{path}:{n}: " + "; ".join(errors)
-            raise RecordFileError(msg)
-        record = _record(value)
-        key = (record.case_id, record.repeat)
-        if key in seen:
-            msg = f"{path}:{n}: duplicate of line {seen[key]} (case {key[0]!r}, repeat {key[1]})"
-            raise RecordFileError(msg)
-        seen[key] = n
-        records.append(record)
     return records
 
 
@@ -113,7 +121,7 @@ def _percent(passes: int, total: int) -> str:
     return f"{passes}/{total} ({math.floor(Fraction(100 * passes, total) + Fraction(1, 2))}%)"
 
 
-def _passes(verdicts: Sequence[Verdict]) -> int:
+def _passes(verdicts: Iterable[Verdict]) -> int:
     """Return the count of pass verdicts."""
     return sum(1 for v in verdicts if v == "pass")
 
@@ -152,23 +160,30 @@ def _paired(a: Sequence[Record], b: Sequence[Record], label_a: str, label_b: str
     )
 
 
-def _rate_by_repeat(records: Sequence[Record]) -> dict[int, Fraction]:
-    """Return the headline pass rate of each repeat, in percentage points."""
-    by_repeat: dict[int, list[Verdict]] = {}
+def _records_by_repeat(records: Sequence[Record]) -> dict[int, list[Record]]:
+    """Group records by repeat number."""
+    by_repeat: dict[int, list[Record]] = {}
     for r in records:
-        by_repeat.setdefault(r.repeat, []).append(r.overall)
-    return {k: Fraction(100 * _passes(v), len(v)) for k, v in by_repeat.items()}
+        by_repeat.setdefault(r.repeat, []).append(r)
+    return by_repeat
 
 
 def _bound(a: Sequence[Record], b: Sequence[Record]) -> str:
-    """Return the paired-t bound on b's pass rate minus a's, over the repeats both arms ran.
+    """Return the paired bound for shared repeats, or `n/a` with the reason.
 
-    Each repeat both arms ran gives one difference in percentage points. Fewer than two such
-    repeats renders `n/a` with the count.
+    The bound requires at least two shared repeats. The arms must run the same cases in each.
     """
-    rate_a, rate_b = _rate_by_repeat(a), _rate_by_repeat(b)
-    common = sorted(rate_a.keys() & rate_b.keys())
-    bound = paired_t_bound([float(rate_b[k] - rate_a[k]) for k in common])
+    repeats_a, repeats_b = _records_by_repeat(a), _records_by_repeat(b)
+    common = sorted(repeats_a.keys() & repeats_b.keys())
+    differences: list[float] = []
+    for repeat in common:
+        cases_a, cases_b = repeats_a[repeat], repeats_b[repeat]
+        if {r.case_id for r in cases_a} != {r.case_id for r in cases_b}:
+            return f"bound {NA} (case sets differ in repeat {repeat})"
+        rate_a = Fraction(100 * _passes(r.overall for r in cases_a), len(cases_a))
+        rate_b = Fraction(100 * _passes(r.overall for r in cases_b), len(cases_b))
+        differences.append(float(rate_b - rate_a))
+    bound = paired_t_bound(differences)
     if bound is None:
         n = len(common)
         return f"bound {NA} ({n} {'repeat' if n == 1 else 'shared repeats'})"
