@@ -66,6 +66,10 @@ hooks = "git config core.hooksPath .githooks"
 target-version = "py314"
 line-length = 100
 src = ["src", "tests"]
+# A spike is disposable code that imports packages the project does not declare (issue 10, d2).
+extend-exclude = ["spikes"]
+# The git hook and the edit hook pass file paths; without this, ruff ignores the exclude for them.
+force-exclude = true
 
 [tool.ruff.lint]
 select = [
@@ -164,6 +168,8 @@ skip_covered = true
 
 [tool.deptry]
 known_first_party = ["evalharness"]
+# Spikes import their own packages through `uv run --with`; see the ruff exclude above.
+extend_exclude = ["spikes"]
 
 [tool.deptry.per_rule_ignores]
 # The Claude Code hooks import their sibling helper module by name.
