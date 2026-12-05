@@ -7,6 +7,7 @@ start skips it. The records are unjudged: each criterion is `unscored` and `judg
 """
 
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -16,8 +17,8 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor, wait
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -157,31 +158,43 @@ def _prepare(case: Case, work: Path, input_dir: Path) -> None:
     _set_mode(input_dir, 0o444, 0o555)
 
 
-def _fill(text: str, values: Mapping[str, str]) -> str:
+def fill(text: str, values: Mapping[str, str]) -> str:
     """Replace each known placeholder in one pass, so a value is never filled again."""
     return BRACED.sub(lambda m: values.get(m[1], m[0]), text)
 
 
-def _execute(
-    argv: Sequence[str], env: Mapping[str, str], folder: Path, timeout_s: float, cancel: Cancel
+def run_command(
+    argv: Sequence[str],
+    env: Mapping[str, str],
+    folder: Path,
+    timeout_s: float,
+    cancel: Cancel,
+    *,
+    cwd: Path,
+    stdin: Path | None = None,
 ) -> int | None:
     """Run the command in its own process group; return its exit status, or None at the timeout.
 
-    stdout and stderr go to files, not pipes, so a grandchild that keeps them open cannot hold
-    the run. At the timeout the whole process group is killed.
+    stdout and stderr go to files in folder, not pipes, so a grandchild that keeps them open
+    cannot hold the run. stdin reads the file stdin, else nothing. At the timeout the whole
+    process group is killed.
 
     Raises:
         Cancelled: when the stop came before the start, or killed the command.
     """
-    with (folder / "stdout").open("wb") as out, (folder / "stderr").open("wb") as err:
+    with (
+        (folder / "stdout").open("wb") as out,
+        (folder / "stderr").open("wb") as err,
+        (stdin or Path(os.devnull)).open("rb") as source,
+    ):
         with cancel.lock:  # the check and the start are one step for `Cancel.stop`
             if cancel.event.is_set():
                 raise Cancelled
             process = subprocess.Popen(  # noqa: S603 - the arm file is the operator's command
                 argv,
-                cwd=folder / "work",
+                cwd=cwd,
                 env=env,
-                stdin=subprocess.DEVNULL,
+                stdin=source,
                 stdout=out,
                 stderr=err,
                 start_new_session=True,
@@ -237,11 +250,11 @@ def _outcome(
         "output": str(output),
     }
     env = dict(os.environ)
-    env.update({k: _fill(os.path.expandvars(v), values) for k, v in arm.env.items()})
+    env.update({k: fill(os.path.expandvars(v), values) for k, v in arm.env.items()})
     start = time.monotonic()
     try:
-        argv = [_fill(p, values) for p in arm.command]
-        status = _execute(argv, env, folder, plan.timeout_s, cancel)
+        argv = [fill(p, values) for p in arm.command]
+        status = run_command(argv, env, folder, plan.timeout_s, cancel, cwd=work)
     except OSError as e:
         (folder / "harness-error.txt").write_text(f"{e}\n", encoding="utf-8")
         return "framework_error", None, 0
@@ -259,7 +272,7 @@ def _outcome(
     return failure, text, command_ms
 
 
-def _write_atomic(path: Path, text: str) -> None:
+def write_atomic(path: Path, text: str) -> None:
     """Replace path with text in one step."""
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as f:
         f.write(text)
@@ -313,27 +326,36 @@ def run_one(plan: Plan, arm: Arm, case: Case, repeat: int, cancel: Cancel | None
     }
     wall_ms = round((time.monotonic() - start) * 1000)
     record["latency"] = {"wall_ms": wall_ms, "harness_ms": max(0, wall_ms - command_ms)}
-    _write_atomic(folder / "record.json", json.dumps(record, ensure_ascii=False) + "\n")
+    write_atomic(folder / "record.json", json.dumps(record, ensure_ascii=False) + "\n")
     return True
+
+
+def pool[T](calls: Sequence[Callable[[Cancel], T]], jobs: int) -> list[Future[T]]:
+    """Run each call with at most jobs at a time and one shared Cancel; return the futures.
+
+    An exception in the waiting thread (KeyboardInterrupt, or `Interrupted` from the handler of
+    the CLI) stops the campaign: no call starts after it, the process group of each active command
+    is killed, and the exception goes on after the workers end.
+    """
+    cancel = Cancel()
+    with ThreadPoolExecutor(max_workers=jobs) as executor:
+        try:
+            futures = [executor.submit(call, cancel) for call in calls]
+            wait(futures)
+        except BaseException:
+            cancel.stop()
+            executor.shutdown(wait=False, cancel_futures=True)
+            raise  # leaving the `with` waits for the workers first
+    return futures
 
 
 def execute(plan: Plan, jobs: int) -> list[str]:
     """Run every unfinished run with at most jobs at a time; return one line for each crash.
 
-    An exception in the waiting thread (KeyboardInterrupt, or `Interrupted` from the handler of
-    the CLI) stops the campaign: no run starts after it, the process group of each active command
-    is killed, the killed runs write no record, and the exception goes on after the workers end.
+    A stop (see `pool`) kills the active commands, and the killed runs write no record.
     """
     runs = order(plan)
-    cancel = Cancel()
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        try:
-            futures = [pool.submit(run_one, plan, *run, cancel) for run in runs]
-            wait(futures)
-        except BaseException:
-            cancel.stop()
-            pool.shutdown(wait=False, cancel_futures=True)
-            raise  # leaving the `with` waits for the workers first
+    futures = pool([functools.partial(run_one, plan, *run) for run in runs], jobs)
     crashes = []
     for (arm, case, repeat), future in zip(runs, futures, strict=True):
         error = future.exception()
@@ -377,7 +399,7 @@ def finish(plan: Plan, coverage_base: Mapping[str, Json]) -> dict[str, ArmResult
                         judged.add(case.case_id)
             full += done == plan.repeats
         records = plan.out / f"{arm.label}.jsonl"
-        _write_atomic(records, "".join(f"{line}\n" for line in lines))
+        write_atomic(records, "".join(f"{line}\n" for line in lines))
         load_records(records, load_schema(RECORD_SCHEMA))
         coverage: dict[str, Json] = {
             **coverage_base,
@@ -390,7 +412,7 @@ def finish(plan: Plan, coverage_base: Mapping[str, Json]) -> dict[str, ArmResult
         if errors:
             raise ValueError("; ".join(errors))
         coverage_path = plan.out / f"{arm.label}.coverage.json"
-        _write_atomic(coverage_path, json.dumps(coverage, indent=1) + "\n")
+        write_atomic(coverage_path, json.dumps(coverage, indent=1) + "\n")
         results[arm.label] = ArmResult(records, coverage_path, full)
     return results
 
@@ -431,7 +453,7 @@ def start(
         if held is not None and held > repeats:
             msg = f"{out}: the folder holds {held} repeats; start with --repeats {held} or more"
             raise CaseSetError(msg)
-    _write_atomic(stamp_path, json.dumps({**stamp, "repeats": repeats}, indent=1) + "\n")
+    write_atomic(stamp_path, json.dumps({**stamp, "repeats": repeats}, indent=1) + "\n")
     crashes = execute(plan, jobs)
     base: dict[str, Json] = {
         "schema_version": "1",
