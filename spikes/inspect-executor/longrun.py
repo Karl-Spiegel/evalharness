@@ -57,6 +57,8 @@ def clone_and_run(out: Path):  # noqa: ANN201
         subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(repo(out)), str(clone)], check=True)
         outfile = work / "answer.md" if state.metadata["use_file"] else None
         harness_ms = round((time.perf_counter() - t0) * 1000)
+        # Provisional fields: Task(time_limit=) cancels the solver during the command, so the scorer sees only these.
+        state.metadata.update(answer_is_null=True, failure_class="timeout", started_at=started, harness_ms=harness_ms)
         args = [str(AGENT), str(state.metadata["sleep_s"]), str(state.sample_id), str(out / "ledger")]
         failure, text = "none", None
         cmd = [*args, *([str(outfile)] if outfile else [])]
@@ -85,6 +87,11 @@ def clone_and_run(out: Path):  # noqa: ANN201
     return solve
 
 
+def wall_since(started_at: str) -> int:
+    """The time from the solver start to the scorer call: the wall time of a row that a time limit cancelled."""
+    return round((datetime.now(UTC) - datetime.fromisoformat(started_at)).total_seconds() * 1000)
+
+
 @scorer(metrics=[])
 def record_writer(out: Path):  # noqa: ANN201
     """One record per sample and epoch; no judge in this probe, so criteria are unscored."""
@@ -98,7 +105,7 @@ def record_writer(out: Path):  # noqa: ANN201
             "criteria": {"answered": {"verdict": "unscored", "gating": True, "reason": None, "graded": None}},
             "overall": "unscored", "judge": None,
             "cost": {"basis": "unpriced", "amount": None, "currency": None, "price_snapshot_date": None},
-            "latency": {"wall_ms": m["wall_ms"], "harness_ms": m["harness_ms"]},
+            "latency": {"wall_ms": m.get("wall_ms", wall_since(m["started_at"])), "harness_ms": m["harness_ms"]},
             "failure_class": m["failure_class"],
             "provenance": {"served_model": None, "provider": None, "sampling": None, "weights_digest": None},
             "started_at": m["started_at"],
@@ -131,7 +138,7 @@ def summary(out: Path, log) -> None:  # noqa: ANN001
         print("REC", r["case_id"], r["repeat"], r["failure_class"], "wall_ms", r["latency"]["wall_ms"])
     keys = [(r["case_id"], r["repeat"]) for r in recs]; print("DUP keys", sorted({k for k in keys if keys.count(k) > 1}))  # noqa: E702
     for s in log.samples or []:
-        print("SAMPLE", s.id, "scores", {k: v.value for k, v in (s.scores or {}).items()}, "error", s.error and s.error.message[:80], "limit", s.limit and s.limit.type, "model events", sum(e.event == "model" for e in s.events))
+        print("SAMPLE", s.id, "scores", {k: v.value for k, v in (s.scores or {}).items()}, "error", s.error and s.error.message[:80], "limit", s.limit and s.limit.type, "model events", sum(e.event == "model" for e in s.events), "metadata", sorted(s.metadata))
     steps = sorted((float(w[3]), 1 if w[0] == "start" else -1) for w in map(str.split, (out / "ledger").read_text().splitlines() if (out / "ledger").exists() else []) if w)
     live = [sum(d for _, d in steps[: i + 1]) for i in range(len(steps))]
     print("LEDGER starts", sum(d > 0 for _, d in steps), "ends", sum(d < 0 for _, d in steps), "peak live agents", max(live, default=0))
