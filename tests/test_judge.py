@@ -261,3 +261,41 @@ def test_a_template_without_both_placeholders_is_refused(tmp_path: Path) -> None
 def test_parse_reads_only_the_first_line(answer: str, vote: tuple[str, str | None]) -> None:
     parsed = parse(answer)
     assert (parsed.vote, parsed.reason) == vote
+
+
+def test_a_resume_with_another_timeout_calls_again_for_a_vote_that_timed_out(
+    tmp_path: Path,
+) -> None:
+    _setup(tmp_path, _record(), script="cat >/dev/null; sleep 1; echo PASS")
+    _judge(tmp_path, "--votes", "1", timeout="0.2")
+    assert _field(_out(tmp_path)[0], "criteria", "found")["votes"] == ["unscored"]
+    _judge(tmp_path, "--votes", "1", timeout="20")
+    assert _field(_out(tmp_path)[0], "criteria", "found")["votes"] == ["pass"]
+
+
+def test_the_judge_refuses_gating_flags_that_contradict_the_case(tmp_path: Path) -> None:
+    calls = tmp_path / "calls"
+    found, tone = _field(_record(), "criteria", "found"), _field(_record(), "criteria", "tone")
+    swapped = {"found": {**found, "gating": False}, "tone": {**tone, "gating": True}}
+    _setup(tmp_path, _record(criteria=swapped), script=f"echo x >> {calls}; echo PASS")
+    code, err = _judge(tmp_path)
+    assert (code, "gating" in err, (tmp_path / "out.jsonl").exists()) == (2, True, False)
+    assert not calls.exists()
+
+
+def test_the_judge_makes_the_output_folder_when_it_sends_no_record(tmp_path: Path) -> None:
+    _setup(tmp_path, _record(None), script="echo PASS")
+    assert _judge(tmp_path, out="new/out.jsonl") == (0, "")
+    assert _out(tmp_path, "new/out.jsonl") == [_record(None)]
+
+
+def test_a_judge_command_with_a_relative_path_starts_in_each_vote_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = tmp_path / "local-judge"
+    script.write_text("#!/bin/sh\ncat >/dev/null; echo PASS\n", encoding="utf-8")
+    script.chmod(0o755)
+    _setup(tmp_path, _record(), script="unused", command=["./local-judge"])
+    monkeypatch.chdir(tmp_path)
+    assert _judge(tmp_path) == (0, "")
+    assert _field(_out(tmp_path)[0], "criteria", "found")["verdict"] == "pass"

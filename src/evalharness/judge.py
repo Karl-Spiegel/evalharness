@@ -61,14 +61,17 @@ def majority(votes: Sequence[Vote]) -> Vote:
     return UNSCORED
 
 
-def call(judge: Judge, prompt: str, folder: Path, timeout_s: float, cancel: Cancel) -> Vote:
+def call(argv: Sequence[str], prompt: str, folder: Path, timeout_s: float, cancel: Cancel) -> Vote:
     """Return one vote; a folder with `vote.json` holds a finished call, so it is not repeated.
 
     A timeout, a non-zero exit, non-UTF-8 output or an answer that does not parse is unscored.
+    A vote that a timeout made under another `timeout_s` is not finished, so the call runs again.
     """
     marker = folder / "vote.json"
     if marker.exists():
         match json.loads(marker.read_text(encoding="utf-8")):
+            case {"exit": None, "timeout_s": old} if old != timeout_s:
+                pass  # the old timeout made this vote: the call runs again
             case {"vote": "pass" | "fail" | "unscored" as vote, "reason": str() | None as reason}:
                 return Vote(vote, reason)
             case _:
@@ -78,13 +81,13 @@ def call(judge: Judge, prompt: str, folder: Path, timeout_s: float, cancel: Canc
     folder.mkdir(parents=True)
     (folder / "prompt.md").write_text(prompt, encoding="utf-8")
     status = run_command(
-        judge.command, os.environ, folder, timeout_s, cancel, cwd=folder, stdin=folder / "prompt.md"
+        argv, os.environ, folder, timeout_s, cancel, cwd=folder, stdin=folder / "prompt.md"
     )
     vote = UNSCORED
     if status == 0:
         with contextlib.suppress(UnicodeDecodeError):
             vote = parse((folder / "stdout").read_bytes().decode("utf-8"))
-    payload = {"vote": vote.vote, "reason": vote.reason, "exit": status}
+    payload = {"vote": vote.vote, "reason": vote.reason, "exit": status, "timeout_s": timeout_s}
     write_atomic(marker, json.dumps(payload, ensure_ascii=False) + "\n")
     return vote
 
@@ -108,6 +111,11 @@ def _check(
     if not isinstance(criteria, Mapping) or set(criteria) != {c.name for c in case.criteria}:
         msg = f"{where}: its criteria differ from the criteria of its case"
         raise JudgeError(msg)
+    for c in case.criteria:
+        flags = criteria[c.name]
+        if not isinstance(flags, Mapping) or flags.get("gating") is not c.gating:
+            msg = f"{where}: the gating of criterion {c.name!r} differs from its case"
+            raise JudgeError(msg)
     provenance = record["provenance"]
     served = provenance.get("served_model") if isinstance(provenance, Mapping) else None
     if served == judge.model and not allow_same:
@@ -138,9 +146,12 @@ def judge_file(
         CaseSetError: when the judge command is not on PATH.
     """
     load_records(source, schema)
-    if shutil.which(judge.command[0]) is None:
+    found = shutil.which(judge.command[0])
+    if found is None:
         msg = f"the judge command {judge.command[0]!r} is not on PATH"
         raise CaseSetError(msg)
+    # Each call starts in its vote folder, so a relative path must become absolute first.
+    argv = [str(Path(found).absolute()), *judge.command[1:]]
     by_id = {c.case_id: c for c in cases}
     records = _lines(source)
     folder = target.with_suffix(".votes")
@@ -156,7 +167,8 @@ def judge_file(
             key = json.dumps([*identity, judge.command, prompt], ensure_ascii=False)
             digest = hashlib.sha256(key.encode()).hexdigest()
             calls += [(n, criterion.name, folder / digest / str(i), prompt) for i in range(votes)]
-    futures = pool([functools.partial(call, judge, p, f, timeout_s) for _, _, f, p in calls], jobs)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    futures = pool([functools.partial(call, argv, p, f, timeout_s) for _, _, f, p in calls], jobs)
     cast: dict[tuple[int, str], list[Vote]] = {}
     crashes: list[str] = []
     for (n, name, path, _), future in zip(calls, futures, strict=True):

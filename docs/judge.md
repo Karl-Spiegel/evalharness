@@ -41,11 +41,11 @@ The parser reads only the first line. A vote is never a pass by default and is n
 ## Records the judge does not send
 
 - A record with a null `response_text` (no answer, a timeout, a harness failure) goes to the output unchanged: its criteria stay `unscored`, `judge` stays null, and its `failure_class` stays.
-- The judge refuses (exit 2, no output) when a record's case is not in the case set, when its criteria names differ from the case's, or when `provenance.served_model` equals the judge `model`. The last is the cross-family guard; `--allow-same-model` turns it off. `evalharness run` writes `served_model` null, so the guard applies only to records whose runner reports a served model.
+- The judge refuses (exit 2, no output) when a record's case is not in the case set, when its criteria names differ from the case's, when the `gating` of a criterion differs from the case's, or when `provenance.served_model` equals the judge `model`. The last is the cross-family guard; `--allow-same-model` turns it off. `evalharness run` writes `served_model` null, so the guard applies only to records whose runner reports a served model.
 
 ## Resume and spend
 
-Each call has a folder `<out>.votes/<key>/<i>/` with `prompt.md`, the raw `stdout` and `stderr`, and `vote.json` (the vote, the reason and the exit status) as its finish marker. The key is the SHA-256 of the arm, case, repeat, criterion, judge command and filled prompt. A second start skips each call that has `vote.json`, so it makes no call that finished. A changed template, command or response gives a new key, so stale votes never mix in. A higher `--votes` adds only the new calls.
+Each call has a folder `<out>.votes/<key>/<i>/` with `prompt.md`, the raw `stdout` and `stderr`, and `vote.json` (the vote, the reason, the exit status and the timeout) as its finish marker. The key is the SHA-256 of the arm, case, repeat, criterion, judge command and filled prompt. A second start skips each call that has `vote.json`, so it makes no call that finished. A changed template, command or response gives a new key, so stale votes never mix in. A higher `--votes` adds only the new calls. A vote that a timeout made is finished only for the same `--timeout`; a start with another `--timeout` calls again for it.
 
 `--jobs` runs that many calls at the same time. SIGINT or SIGTERM kills the active calls; the finished votes stay on disk. When a call crashes the harness, the command names it on stderr, writes no output and exits 1; start it again.
 
