@@ -13,7 +13,7 @@ Measured 2026-12-05 (inspect-ai 0.3.295, Python 3.14.7, no model calls). Each fa
 3. **Confirmed** (`replay.py` NATIVE). `EvalSample` has no `harness_ms`.
 4. **Partly refuted** (P4). An untouched output and an empty answer both give `completion ""`, but keep 0 against 1 choices, and `Score.answer` keeps `None` against `""`.
 5. **Confirmed** (P3). Epochs scored 0, 1, 0 reduce to 0.33; the three rows stay.
-6. **Confirmed** (`probes.py` F6). A hand-written JSON log loads, converts and bundles; rendering: not measured.
+6. **Confirmed** (`probes.py` F6). A hand-written JSON log loads, converts and bundles. The bundle of the `replay.py` logs, read in a browser, shows one row per (id, epoch) and a column per criterion and `overall` with the verdict strings.
 7. **Partly refuted.** (id, epoch) keys one row in one task. One task with two arms fails on a duplicate ID; arm-qualified IDs pass (P6). A `generate` call logs a model event; the replay and CLI solvers log none (P4, `longrun.py` SAMPLE).
 
 ## B. The log as the record source
