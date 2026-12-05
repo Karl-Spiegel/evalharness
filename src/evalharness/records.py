@@ -79,7 +79,13 @@ def _finalize_line(line: str, schema: Schema) -> str:
     errors = validate(record, schema)
     if errors:
         raise LineError("; ".join(errors))
-    return json.dumps(record, ensure_ascii=False)
+    text = json.dumps(record, ensure_ascii=False)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as e:
+        msg = "$: a string holds a lone surrogate, which UTF-8 cannot encode"
+        raise LineError(msg) from e
+    return text
 
 
 def finalize(source: Path, target: Path, schema: Schema) -> int:

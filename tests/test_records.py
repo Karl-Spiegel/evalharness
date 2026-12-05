@@ -123,6 +123,14 @@ def test_an_input_overall_that_differs_is_an_error(tmp_path: Path) -> None:
     _fails(tmp_path, [record, {**record, "overall": "fail"}], "$.overall", line=2)
 
 
+def test_a_lone_surrogate_is_an_error_naming_its_line(tmp_path: Path) -> None:
+    record = _first_record()
+    criteria = record["criteria"]
+    assert isinstance(criteria, dict)
+    bad = {**criteria, "correctness": {**criteria["correctness"], "reason": "cut \ud800"}}
+    _fails(tmp_path, [record, {**record, "criteria": bad}], "$: a string holds a lone surrogate", 2)
+
+
 def test_a_record_that_fails_the_schema_is_an_error(tmp_path: Path) -> None:
     record = _without_overall({**_first_record(), "response_sha256": "x"})
     _fails(tmp_path, [record], "$.response_sha256")
