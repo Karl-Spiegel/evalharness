@@ -80,7 +80,7 @@ A JSON list of arms:
 
 - The runs start in this order: each repeat, each case, and the arms in alternation (protocol step 8). `--jobs` runs that many at the same time, in the same order.
 - A second start with the same `--out` skips each run that has a `record.json`. It removes the folder of an unfinished run and runs it again. So no record is written twice.
-- `OUT/run.json` holds the digests of the case set and the arm file. A start with another case set or arm file in the same `--out` is refused. More repeats are allowed.
+- `OUT/run.json` holds the digests of the case set and the arm file, the timeout and the repeat count. A start with another case set, arm file or timeout in the same `--out` is refused. More repeats are allowed; fewer repeats than the folder holds are refused.
 - A fixture commit that is not in its repository refuses the run before any command starts (exit 2).
 - A run that crashed the harness writes no record. Then its arm did not run every case: the command names the arm on stderr and exits 1 (protocol step 5). Start it again to finish the arm.
 - A `framework_error` run keeps its record in the JSONL as evidence, but does not count in `cases_run`: the system did not run. Its arm is incomplete and the command exits 1. A second start skips it; remove its run folder to run it again.

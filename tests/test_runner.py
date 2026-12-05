@@ -284,7 +284,32 @@ def test_a_second_start_with_another_arm_file_is_refused(tmp_path: Path) -> None
     _start(tmp_path)
     _arms(tmp_path, {"label": "a", "command": ["true"]})
     code, _, err = _start(tmp_path)
-    assert (code, "another case set or arm file" in err) == (2, True)
+    assert (code, "another case set, arm file or timeout" in err) == (2, True)
+
+
+def test_a_resume_with_another_timeout_is_refused(tmp_path: Path) -> None:
+    _case(tmp_path, "c1")
+    _arms(tmp_path, {"label": "a", "command": ECHO})
+    _start(tmp_path)
+    code, _, err = _start(tmp_path, timeout="30")
+    assert (code, "another case set, arm file or timeout" in err) == (2, True)
+
+
+def test_a_resume_with_fewer_repeats_than_the_folder_holds_is_refused(tmp_path: Path) -> None:
+    _case(tmp_path, "c1")
+    _arms(tmp_path, {"label": "a", "command": ECHO})
+    _start(tmp_path, "--repeats", "2")
+    code, _, err = _start(tmp_path)
+    assert (code, "the folder holds 2 repeats" in err) == (2, True)
+    assert len(_records(tmp_path, "a")) == 2
+
+
+def test_a_resume_with_more_repeats_adds_runs(tmp_path: Path) -> None:
+    _case(tmp_path, "c1")
+    _arms(tmp_path, {"label": "a", "command": ECHO})
+    _start(tmp_path)
+    assert _start(tmp_path, "--repeats", "2")[0] == 0
+    assert [r["repeat"] for r in _records(tmp_path, "a")] == [0, 1]
 
 
 def test_each_arm_gets_a_coverage_record_that_validates(tmp_path: Path) -> None:

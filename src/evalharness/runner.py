@@ -401,13 +401,20 @@ def start(
     stamp = {
         "case_set_sha256": case_set,
         "arms_sha256": hashlib.sha256(arms_path.read_bytes()).hexdigest(),
+        "timeout_s": timeout_s,
     }
     out.mkdir(parents=True, exist_ok=True)
     stamp_path = out / "run.json"
-    if stamp_path.exists() and json.loads(stamp_path.read_text(encoding="utf-8")) != stamp:
-        msg = f"{out}: the folder holds runs of another case set or arm file"
-        raise CaseSetError(msg)
-    _write_atomic(stamp_path, json.dumps(stamp, indent=1) + "\n")
+    if stamp_path.exists():
+        old = json.loads(stamp_path.read_text(encoding="utf-8"))
+        held = old.pop("repeats", None)
+        if old != stamp:
+            msg = f"{out}: the folder holds runs of another case set, arm file or timeout"
+            raise CaseSetError(msg)
+        if held is not None and held > repeats:
+            msg = f"{out}: the folder holds {held} repeats; start with --repeats {held} or more"
+            raise CaseSetError(msg)
+    _write_atomic(stamp_path, json.dumps({**stamp, "repeats": repeats}, indent=1) + "\n")
     crashes = execute(plan, jobs)
     base: dict[str, Json] = {
         "schema_version": "1",
