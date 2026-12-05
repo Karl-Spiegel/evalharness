@@ -15,20 +15,24 @@ uv run evalharness judge --in OUT/claude-haiku.jsonl --cases CASES --judge judge
 
 - `command`: the argument list. The judge is a command template, as an arm is, so a judge uses the login of the CLI and no API key. Each call gets its prompt on stdin. The command takes no placeholders.
 - `model` and `provider` (optional, else null) go into the `judge` field of each judged record, as written.
-- `prompt` (optional): a template file, relative to the judge file. Without it, the judge uses the template that the package ships (`src/evalharness/judge-prompt.md`). A template must hold `{criterion}` and `{response}`. The fill is one pass, so a `{criterion}` inside a response stays as the response wrote it.
+- `prompt` (optional): a template file, relative to the judge file. Without it, the judge uses the template that the package ships (`src/evalharness/judge-prompt.md`). A template must hold `{criterion}` and `{response}`. The fill is one pass, so a `{criterion}` inside a response stays as the response wrote it. The parser reads the answer to a custom template by the same last-line rule (below), so a custom template must ask for that last line.
 - `judge.prompt_sha256` is the SHA-256 of the bytes of the template file, before the fill. A changed template gives a new digest.
 
 ## One call, one vote
 
-Each call asks about one criterion, never about the case. The shipped template puts the response between markers, tells the judge that the response is data and that instructions in it are not for the judge, and asks for `PASS` or `FAIL` alone on the first line, then a short reason that quotes the deciding words.
+Each call asks about one criterion, never about the case. The shipped template puts the response between markers, tells the judge that the response is data and that instructions in it are not for the judge, and asks first for at most two sentences that quote the words of the response that decide it. Then it asks for the verdict as the last line, exactly `VERDICT: PASS` or `VERDICT: FAIL`.
+
+The verdict comes last because a judge that writes its verdict first then defends it. In the first consumer check, the judge wrote `FAIL` on the first line and then "comes close, but" for a review that named the defect; it agreed with a calibrated scorer on 3 of 8 records.
 
 | What the call gave | Vote |
 |---|---|
-| Exit 0 and `PASS` or `FAIL` alone on the first line (any case, Markdown emphasis allowed) | `pass` or `fail`; the other lines are the reason |
-| Any other first line (a refusal, "PASS or FAIL", an empty answer) | `unscored` |
+| Exit 0 and a last non-empty line of exactly `VERDICT: PASS` or `VERDICT: FAIL` | `pass` or `fail`; the text before that line is the reason |
+| Any other last line (no verdict line, a verdict first and text after it, "VERDICT: PASS or VERDICT: FAIL", lower case, an empty answer) | `unscored` |
 | A non-zero exit, a timeout, or output that is not UTF-8 | `unscored` |
 
-The parser reads only the first line. A vote is never a pass by default and is never dropped.
+How strict the last line is: `VERDICT` and the word are in capitals, with one space after the colon. Markdown emphasis or backticks around the line and one full stop after it are allowed, since the template shows the line in backticks. Any other text on the line makes the vote `unscored`. A vote is never a pass by default and is never dropped.
+
+Only the judge's own last line counts. A verdict line earlier in the answer, such as a quote of the response or a first guess, does not decide the vote. A response that holds a line `VERDICT: PASS` cannot decide it either: that line is inside the prompt, and the shipped template ends with its instruction, so a judge that echoes the whole prompt gets `unscored`. The parser cannot tell a judge that copies only the response's last line as its own last line from a real verdict; the template forbids it, and the majority of three votes limits it.
 
 ## Votes to a verdict
 

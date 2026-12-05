@@ -2,8 +2,9 @@
 
 For each record with a response and each criterion of its case, the judge command runs N times.
 Each call gets one prompt on stdin: the template filled with the criterion text and the response.
-The first line of its stdout is the vote. The criterion verdict is the strict majority of the
-votes. The harness, never the judge, sets `overall`. The judge never runs an arm.
+The last non-empty line of its stdout is the vote, so the judge reasons first and decides last.
+The criterion verdict is the strict majority of the votes. The harness, never the judge, sets
+`overall`. The judge never runs an arm.
 """
 
 import contextlib
@@ -24,8 +25,10 @@ from evalharness.schema import Json, Schema, validate
 from evalharness.stats import Verdict
 from evalharness.verdict import load_records
 
-# The first line holds only the word, in any case, perhaps with Markdown emphasis or a full stop.
-FIRST_LINE = re.compile(r"[\s*_`#]*(PASS|FAIL)[\s*_`.:!]*", re.IGNORECASE)
+# The last line is exactly `VERDICT: PASS` or `VERDICT: FAIL`, in capitals. Markdown emphasis or
+# backticks around it and a full stop after it are allowed: a judge that copies the backticks of
+# the template, or ends with a stop, still gave a clear verdict. Any other text on the line fails.
+LAST_LINE = re.compile(r"[*_`]*VERDICT: (PASS|FAIL)[*_`]*\.?")
 
 
 class JudgeError(Exception):
@@ -44,12 +47,16 @@ UNSCORED = Vote("unscored", None)
 
 
 def parse(text: str) -> Vote:
-    """Return the vote of one judge answer: PASS or FAIL alone on the first line, else unscored."""
-    first, _, rest = text.partition("\n")
-    match = FIRST_LINE.fullmatch(first)
+    """Return the vote of one judge answer: the verdict line as the last line, else unscored.
+
+    Only the last non-empty line decides. A verdict line earlier in the answer, such as a quote
+    of the response, does not count. The text before the last line is the reason.
+    """
+    rest, _, last = text.rstrip().rpartition("\n")
+    match = LAST_LINE.fullmatch(last.strip())
     if match is None:
         return UNSCORED
-    return Vote("pass" if match[1].upper() == "PASS" else "fail", rest.strip() or None)
+    return Vote("pass" if match[1] == "PASS" else "fail", rest.strip() or None)
 
 
 def majority(votes: Sequence[Vote]) -> Vote:
