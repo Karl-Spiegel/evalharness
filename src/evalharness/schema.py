@@ -28,6 +28,7 @@ KEYWORDS = frozenset(
         "additionalProperties",
         "minProperties",
         "items",
+        "minItems",
         "minimum",
         "maximum",
         "minLength",
@@ -149,10 +150,14 @@ def validate(value: Json, schema: Schema, path: str = "$") -> list[str]:
         errors.append(f"{path}: {value!r} is not one of {schema['enum']!r}")
     if isinstance(value, Mapping):
         errors += _object_errors(value, schema, path)
-    if isinstance(value, Sequence) and not isinstance(value, str) and "items" in schema:
-        items = as_schema(schema["items"])
-        for i, item in enumerate(value):
-            errors += validate(item, items, f"{path}[{i}]")
+    if isinstance(value, Sequence) and not isinstance(value, str):
+        min_items = schema.get("minItems")
+        if isinstance(min_items, int) and len(value) < min_items:
+            errors.append(f"{path}: fewer than {min_items} items")
+        if "items" in schema:
+            items = as_schema(schema["items"])
+            for i, item in enumerate(value):
+                errors += validate(item, items, f"{path}[{i}]")
     errors += _scalar_errors(value, schema, path)
     if "if" in schema:
         branch = "then" if not validate(value, as_schema(schema["if"]), path) else "else"
