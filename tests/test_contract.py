@@ -11,6 +11,7 @@ from evalharness.schema import CONTRACT, Json, load_schema, validate
 
 SCHEMAS = ("record.schema.json", "coverage.schema.json")
 FIXTURES = Path(__file__).parent / "fixtures"
+DOCS_CONTRACT = Path(__file__).parent.parent / "docs" / "contract"
 DRAFT_2020_12 = "https://json-schema.org/draft/2020-12/schema"
 
 
@@ -136,3 +137,51 @@ def test_verdict_line_is_the_same_with_votes_added(tmp_path: Path) -> None:
     plain = _verdict_output(FIXTURES / "arm-a.jsonl", FIXTURES / "arm-b.jsonl")
     voted = _verdict_output(add_votes("arm-a.jsonl"), add_votes("arm-b.jsonl"))
     assert voted == plain
+
+
+@pytest.mark.parametrize("name", ["record", "coverage"])
+def test_schema_command_prints_the_documented_schema(name: str) -> None:
+    out, err = io.StringIO(), io.StringIO()
+    assert run(["schema", name], out, err) == 0, err.getvalue()
+    documented = (DOCS_CONTRACT / f"{name}.schema.json").read_text(encoding="utf-8")
+    assert out.getvalue() == documented
+
+
+@pytest.mark.parametrize("name", SCHEMAS)
+def test_shipped_schema_is_a_byte_identical_copy_of_the_documented_schema(name: str) -> None:
+    shipped = CONTRACT / name
+    # A checkout with core.symlinks=false turns a symlink into a file that holds a path.
+    assert not shipped.is_symlink()
+    assert shipped.read_bytes() == (DOCS_CONTRACT / name).read_bytes()
+
+
+def _with_count(record: dict[str, Json], count: Json) -> dict[str, Json]:
+    _set(record, "criteria.correctness.count", count)
+    return record
+
+
+@pytest.mark.parametrize("count", [0, 6, None])
+def test_record_with_count_validates(count: Json) -> None:
+    assert _record_errors(_with_count(_first_fixture_record(), count)) == []
+
+
+@pytest.mark.parametrize("count", [-1, 1.5, "2", True])
+def test_record_schema_rejects_bad_count(count: Json) -> None:
+    assert _record_errors(_with_count(_first_fixture_record(), count))
+
+
+def test_verdict_line_is_the_same_with_counts_added(tmp_path: Path) -> None:
+    def add_counts(name: str) -> Path:
+        lines = []
+        for line in (FIXTURES / name).read_text(encoding="utf-8").splitlines():
+            record = json.loads(line)
+            for criterion in record["criteria"].values():
+                criterion["count"] = 1
+            lines.append(json.dumps(record))
+        path = tmp_path / name
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
+    plain = _verdict_output(FIXTURES / "arm-a.jsonl", FIXTURES / "arm-b.jsonl")
+    counted = _verdict_output(add_counts("arm-a.jsonl"), add_counts("arm-b.jsonl"))
+    assert counted == plain

@@ -9,7 +9,7 @@ criterion is `pass` or `fail`. A quantity with no input renders `n/a`, never `0`
 import json
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
 
@@ -19,8 +19,10 @@ from evalharness.stats import (
     Verdict,
     case_flips,
     exact_mcnemar,
+    paired_counts,
     paired_flips,
     paired_t_bound,
+    sign_test,
 )
 
 NA = "n/a"
@@ -31,6 +33,10 @@ class RecordFileError(Exception):
     """A record file that cannot be read: a bad line, a duplicate record, or an OS error."""
 
 
+class UnknownCriterionError(Exception):
+    """A criterion name that no record of either arm carries."""
+
+
 @dataclass(frozen=True)
 class Record:
     """The fields of one result record that the verdict line uses."""
@@ -39,6 +45,8 @@ class Record:
     repeat: int
     overall: Verdict
     criteria: Mapping[str, Verdict]
+    counts: Mapping[str, int] = field(default_factory=dict[str, int])
+    """The `count` of each criterion that carries one; a criterion without a count is absent."""
 
 
 def _as_verdict(value: Json) -> Verdict:
@@ -63,12 +71,20 @@ def _record(value: Json) -> Record:
         msg = "record fields do not have their schema types; validate the record first"
         raise TypeError(msg)
     verdicts: dict[str, Verdict] = {}
+    counts: dict[str, int] = {}
     for name, item in criteria.items():
         if not isinstance(item, Mapping):
             msg = f"criterion {name!r} is not an object; validate the record first"
             raise TypeError(msg)
         verdicts[name] = _as_verdict(item["verdict"])
-    return Record(case_id, repeat, _as_verdict(value.get("overall")), verdicts)
+        count = item.get("count")
+        if count is None:
+            continue
+        if not isinstance(count, int):
+            msg = f"count of criterion {name!r} is not an integer; validate the record first"
+            raise TypeError(msg)
+        counts[name] = count
+    return Record(case_id, repeat, _as_verdict(value.get("overall")), verdicts, counts)
 
 
 def load_records(path: Path, schema: Schema) -> list[Record]:
@@ -233,8 +249,55 @@ def _bound(a: Sequence[Record], b: Sequence[Record]) -> str:
     )
 
 
-def render(a: Sequence[Record], b: Sequence[Record], label_a: str, label_b: str) -> str:
-    """Return the one verdict line comparing arm a with arm b."""
+def _counts_by_case(records: Sequence[Record], name: str) -> dict[str, dict[int, int | None]]:
+    """Return each case's count on criterion `name` by repeat, `None` where it has none."""
+    by_case: dict[str, dict[int, int | None]] = {}
+    for r in records:
+        by_case.setdefault(r.case_id, {})[r.repeat] = r.counts.get(name)
+    return by_case
+
+
+def _count(a: Sequence[Record], b: Sequence[Record], name: str, label_a: str, label_b: str) -> str:
+    """Return the count segment: the arm with fewer, the pair counts and the sign-test p.
+
+    One pair per case; a case's value is its mean count over the repeats both arms counted.
+    The direction and the three pair counts are `n/a` when no case is paired; the p is `n/a`
+    when no pair is untied.
+    """
+    pairs = paired_counts(_counts_by_case(a, name), _counts_by_case(b, name))
+    p_value = sign_test(pairs)
+    if pairs.n_pairs:
+        b_fewer, a_fewer, ties = str(pairs.b_fewer), str(pairs.a_fewer), str(pairs.ties)
+        if pairs.b_fewer > pairs.a_fewer:
+            fewer = label_b
+        elif pairs.a_fewer > pairs.b_fewer:
+            fewer = label_a
+        else:
+            fewer = "neither"
+    else:
+        fewer = b_fewer = a_fewer = ties = NA
+    p = NA if p_value is None else f"{p_value:.3g}"
+    return (
+        f"count {name} fewer {fewer} ({label_b}<{label_a} {b_fewer}, "
+        f"{label_a}<{label_b} {a_fewer}, ties {ties}, pairs {pairs.n_pairs}, "
+        f"missing {pairs.missing}, p {p})"
+    )
+
+
+def render(
+    a: Sequence[Record],
+    b: Sequence[Record],
+    label_a: str,
+    label_b: str,
+    count: str | None = None,
+) -> str:
+    """Return the one verdict line comparing arm a with arm b.
+
+    With `count`, one segment at the end compares that criterion's count over cases.
+
+    Raises:
+        UnknownCriterionError: when `count` names a criterion that no record carries.
+    """
     overall_a, overall_b = [r.overall for r in a], [r.overall for r in b]
     judged_a, judged_b = _judged(overall_a), _judged(overall_b)
     names = _criterion_names(a, b)
@@ -252,4 +315,10 @@ def render(a: Sequence[Record], b: Sequence[Record], label_a: str, label_b: str)
     segments = [headline, judged, criteria or f"criteria {NA}"]
     flips = _flips(a, b)
     per_case = _per_case(a, b, label_a, label_b)
-    return " | ".join([*segments, _paired(flips, label_a, label_b), per_case, _bound(a, b)])
+    segments += [_paired(flips, label_a, label_b), per_case, _bound(a, b)]
+    if count is not None:
+        if count not in names:
+            msg = f"criterion {count!r} is in no record of arm {label_a} or arm {label_b}"
+            raise UnknownCriterionError(msg)
+        segments.append(_count(a, b, count, label_a, label_b))
+    return " | ".join(segments)

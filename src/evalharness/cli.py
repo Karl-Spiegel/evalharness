@@ -10,8 +10,8 @@ from typing import IO
 from evalharness.cases import CaseSetError
 from evalharness.records import finalize
 from evalharness.runner import Interrupted, start
-from evalharness.schema import RECORD_SCHEMA, load_schema
-from evalharness.verdict import RecordFileError, load_records, render
+from evalharness.schema import CONTRACT, RECORD_SCHEMA, load_schema
+from evalharness.verdict import RecordFileError, UnknownCriterionError, load_records, render
 
 
 def run(argv: Sequence[str], stdout: IO[str], stderr: IO[str]) -> int:
@@ -24,6 +24,11 @@ def run(argv: Sequence[str], stdout: IO[str], stderr: IO[str]) -> int:
     verdict.add_argument("--b", type=Path, required=True, help="record JSONL file of arm B")
     verdict.add_argument("--label-a", default="A", help="label of arm A in the line")
     verdict.add_argument("--label-b", default="B", help="label of arm B in the line")
+    verdict.add_argument(
+        "--count",
+        metavar="CRITERION",
+        help="add a sign test over cases on the count of this criterion",
+    )
     records = commands.add_parser("records", help="work on record files")
     actions = records.add_subparsers(dest="action", required=True)
     finalize_parser = actions.add_parser(
@@ -38,9 +43,14 @@ def run(argv: Sequence[str], stdout: IO[str], stderr: IO[str]) -> int:
     run_parser.add_argument("--timeout", type=float, required=True, help="seconds for each run")
     run_parser.add_argument("--repeats", type=int, default=1, help="runs of each case and arm")
     run_parser.add_argument("--jobs", type=int, default=1, help="runs at the same time")
+    schema_parser = commands.add_parser("schema", help="print a shipped contract schema")
+    schema_parser.add_argument("name", choices=["record", "coverage"])
     args = parser.parse_args(argv)
     if args.command == "run":
         return _run(args, stdout, stderr)
+    if args.command == "schema":
+        stdout.write((CONTRACT / f"{args.name}.schema.json").read_text(encoding="utf-8"))
+        return 0
     schema = load_schema(RECORD_SCHEMA)
     if args.command == "records":
         try:
@@ -52,10 +62,11 @@ def run(argv: Sequence[str], stdout: IO[str], stderr: IO[str]) -> int:
     try:
         a = load_records(args.a, schema)
         b = load_records(args.b, schema)
-    except RecordFileError as e:
+        line = render(a, b, args.label_a, args.label_b, args.count)
+    except (RecordFileError, UnknownCriterionError) as e:
         stderr.write(f"error: {e}\n")
         return 2
-    stdout.write(render(a, b, args.label_a, args.label_b) + "\n")
+    stdout.write(line + "\n")
     return 0
 
 

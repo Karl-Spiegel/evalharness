@@ -1,4 +1,4 @@
-"""A minimal JSON Schema validator for the contract schemas in `docs/contract/`.
+"""A minimal JSON Schema validator for the contract schemas.
 
 It covers only the keywords the two contract schemas use. It raises on any other keyword, so a
 schema that outgrows it fails loud instead of passing unchecked.
@@ -10,8 +10,9 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from pathlib import Path
 
-# The contract lives in the repository, not in the package; this path holds for a source checkout.
-CONTRACT = Path(__file__).parent.parent.parent / "docs" / "contract"
+# The files in `contract/` are copies of `docs/contract/`; a test asserts that they are
+# byte-identical. The wheel ships them, so an installed tool needs no checkout.
+CONTRACT = Path(__file__).parent / "contract"
 RECORD_SCHEMA = CONTRACT / "record.schema.json"
 COVERAGE_SCHEMA = CONTRACT / "coverage.schema.json"
 

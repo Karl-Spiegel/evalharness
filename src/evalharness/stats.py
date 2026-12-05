@@ -1,6 +1,6 @@
-"""Campaign statistics: paired flips, their exact test, agreement, the single-run rule, the t bound.
+"""Campaign statistics: paired flips and counts, exact tests, agreement, single-run rule, t bound.
 
-Every function is pure. Agreement coefficients and the t quantile come from reference
+Every function is pure. Agreement coefficients, the t quantile and the sign test come from reference
 implementations (statsmodels, the `krippendorff` package, scipy); this module writes only the
 paired count and the constant it minted, and its tests prove the reference is called right.
 A function returns `None` when its input cannot support the statistic; the docstring states the
@@ -12,10 +12,12 @@ import statistics
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Literal
 
 import numpy as np
 from krippendorff import alpha as _krippendorff_alpha
+from scipy.stats import binomtest as _binomtest
 from scipy.stats import t as _student_t
 from statsmodels.stats.contingency_tables import mcnemar as _mcnemar
 from statsmodels.stats.inter_rater import cohens_kappa as _cohens_kappa
@@ -164,6 +166,88 @@ def exact_mcnemar(flips: PairedFlips) -> ExactMcNemar | None:
         msg = f"statsmodels returned {type(p_value).__name__} for pvalue, not a number"
         raise TypeError(msg)
     return ExactMcNemar(discordant=discordant, p_value=float(p_value))
+
+
+@dataclass(frozen=True)
+class CountPairs:
+    """Per-case comparison of a count in two arms, one pair per case.
+
+    Attributes:
+        a_fewer: cases where a's count is lower than b's.
+        b_fewer: cases where b's count is lower than a's.
+        ties: cases where the two counts are equal, zero differences included.
+        missing: cases with no repeat that carries a count in both arms.
+    """
+
+    a_fewer: int
+    b_fewer: int
+    ties: int
+    missing: int
+
+    @property
+    def n_pairs(self) -> int:
+        """Return the count of paired cases, ties included."""
+        return self.a_fewer + self.b_fewer + self.ties
+
+
+def paired_counts(
+    a: Mapping[str, Mapping[int, int | None]], b: Mapping[str, Mapping[int, int | None]]
+) -> CountPairs:
+    """Return the per-case comparison of a count in two arms.
+
+    `a` and `b` map a case id to its counts by repeat, `None` where a repeat carries no count.
+    For each case, the shared repeats are the repeats where both arms carry a count. The value of
+    the case in an arm is the mean of its counts over the shared repeats, kept exact, so equal
+    means tie. A case with no shared repeat is missing: it leaves the pairing and is never read
+    as a count of 0. One case is one pair, however many repeats it ran.
+
+    Worked example: see `sign_test`.
+    """
+    a_fewer = b_fewer = ties = missing = 0
+    for case_id in a.keys() | b.keys():
+        ra, rb = a.get(case_id, {}), b.get(case_id, {})
+        shared = [
+            (x, y)
+            for r in ra.keys() & rb.keys()
+            if (x := ra[r]) is not None and (y := rb[r]) is not None
+        ]
+        if not shared:
+            missing += 1
+            continue
+        mean_a = Fraction(sum(x for x, _ in shared), len(shared))
+        mean_b = Fraction(sum(y for _, y in shared), len(shared))
+        if mean_a < mean_b:
+            a_fewer += 1
+        elif mean_b < mean_a:
+            b_fewer += 1
+        else:
+            ties += 1
+    return CountPairs(a_fewer=a_fewer, b_fewer=b_fewer, ties=ties, missing=missing)
+
+
+def sign_test(pairs: CountPairs) -> float | None:
+    """Return the two-sided p of the exact sign test over the untied pairs of `pairs`.
+
+    Under the null, each untied case falls to either arm with probability one half. Ties leave
+    the test (Dixon and Mood 1946). The p-value comes from `scipy.stats.binomtest`. The test
+    says the arms differ, not which has fewer; read the direction from `a_fewer` and
+    `b_fewer`. The sign test, not the Wilcoxon signed-rank test: small counts over a few
+    cases give many zero differences and tied magnitudes, and scipy's Wilcoxon then leaves its
+    exact distribution for a normal approximation. The sign test stays exact.
+
+    Returns `None` when no pair is untied: a test that could not run is not a p-value.
+
+    Worked examples: Wikipedia, "Sign test". (1) Zar (1999), Biostatistical Analysis, 4th ed.,
+    section "Example of two-sided sign test for matched pairs": 10 deer, the hind leg longer
+    in 8 and the foreleg in 2, two-sided p = 0.109375. (2) Section "Example of one-sided sign
+    test for matched pairs": 10 consumers, 8 prefer B, 1 prefers A, 1 ties; the tie leaves the
+    test, n = 9, one-sided p = 0.01953 (R `binom.test(8, 9, alternative = "greater")`); the null
+    is symmetric, so the two-sided p is twice that, 0.0390625.
+    """
+    untied = pairs.a_fewer + pairs.b_fewer
+    if untied == 0:
+        return None
+    return float(_binomtest(pairs.b_fewer, untied, 0.5, alternative="two-sided").pvalue)
 
 
 def cohen_kappa(a: Sequence[str], b: Sequence[str]) -> float | None:
