@@ -219,7 +219,7 @@ def _outcome(
         "output": str(output),
     }
     env = dict(os.environ)
-    env.update({k: os.path.expandvars(_fill(v, values)) for k, v in arm.env.items()})
+    env.update({k: _fill(os.path.expandvars(v), values) for k, v in arm.env.items()})
     start = time.monotonic()
     try:
         status = _execute(

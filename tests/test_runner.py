@@ -164,6 +164,16 @@ def test_a_relative_out_gives_the_command_absolute_paths(
     assert _records(tmp_path, "a")[0]["response_text"] == "the prompt"
 
 
+def test_the_prompt_reaches_the_env_as_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CURRENCY", "dollars")
+    _case(tmp_path, "c1", "$CURRENCY")
+    command = ["sh", "-c", 'printf "%s" "$CONTENT"']
+    record = _one(tmp_path, command, env={"CONTENT": "{prompt}"})
+    assert record["response_text"] == "$CURRENCY"
+
+
 def test_stdout_that_is_not_utf8_is_a_parse_error(tmp_path: Path) -> None:
     _case(tmp_path, "c1")
     record = _one(tmp_path, ["sh", "-c", "printf '\\377'"])

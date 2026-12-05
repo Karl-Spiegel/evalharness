@@ -57,7 +57,7 @@ A JSON list of arms:
 - `command`: the argument list. The run starts it with no shell. A prompt then reaches the command as one argument, and no quote in it can run as shell text. To use a shell, write `["sh", "-c", "…", "sh", "{prompt_file}"]` and read the arguments in the script.
 - Placeholders: `{prompt}` (the prompt text), `{prompt_file}` (a file with the prompt), `{work}` (the clone, or an empty folder when the case has no fixture), `{input}` (the read-only input copy), `{output}` (an empty folder). Another name in braces is an error. Each path is absolute, also with a relative `--out`. The command runs in `{work}`, with stdin closed.
 - `answer_file` (optional): a path in `{output}`. When the command writes that file, it is the answer. Else stdout is the answer.
-- `env` (optional): extra environment. A value can use the placeholders and `$NAME` of the environment of the run.
+- `env` (optional): extra environment. A value can use the placeholders and `$NAME` of the environment of the run. The run expands `$NAME` in the arm file text first, then fills the placeholders, so a `$` in the prompt reaches the command as written.
 - `provenance` (optional): what the arm states about its model, provider and sampling. A key that is absent is null. The run does not guess a value, and a CLI does not report its served model to the run.
 
 ## What each run writes
