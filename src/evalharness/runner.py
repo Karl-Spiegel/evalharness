@@ -353,8 +353,10 @@ def finish(plan: Plan, coverage_base: Mapping[str, Json]) -> dict[str, ArmResult
                 if path.exists():
                     text = path.read_text(encoding="utf-8")
                     lines.append(text.strip())
-                    done += 1
-                    if json.loads(text)["overall"] in {"pass", "fail"}:
+                    record = json.loads(text)
+                    # The harness failed, so the system did not run: the record stays as evidence.
+                    done += record["failure_class"] != "framework_error"
+                    if record["overall"] in {"pass", "fail"}:
                         judged.add(case.case_id)
             full += done == plan.repeats
         records = plan.out / f"{arm.label}.jsonl"

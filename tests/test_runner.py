@@ -137,6 +137,15 @@ def test_a_command_that_does_not_exist_is_a_framework_error(tmp_path: Path) -> N
     assert (record["response_text"], record["failure_class"]) == (None, "framework_error")
 
 
+def test_a_framework_error_does_not_count_as_a_run_case(tmp_path: Path) -> None:
+    _case(tmp_path, "c1")
+    _arms(tmp_path, {"label": "a", "command": [str(tmp_path / "no-such-command")]})
+    code, _, err = _start(tmp_path)
+    coverage = json.loads((tmp_path / "out" / "a.coverage.json").read_text())
+    assert (code, coverage["cases_run"], len(_records(tmp_path, "a"))) == (1, 0, 1)
+    assert "arm a ran 0 of 1 cases in full" in err
+
+
 @pytest.mark.parametrize("name", ["INT", "TERM"])
 def test_a_signal_kills_the_active_run_and_starts_no_other(tmp_path: Path, name: str) -> None:
     _case(tmp_path, "c1")
