@@ -1,5 +1,6 @@
 """The `verdict` subcommand through `run`, with explicit streams."""
 
+import hashlib
 import io
 import json
 import re
@@ -139,6 +140,40 @@ def test_multi_repeat_pair_renders_a_numeric_bound(tmp_path: Path) -> None:
     # Two cases, not six case-runs: c1 falls to b (3 passes to 2), c2 falls to b (2 to 0).
     # Two discordant cases, both to b: two-sided exact p = 2 * (1/2)^2.
     assert "| per-case net +2 (B>A 2, A>B 0, cases 2, p 0.5) |" in out
+
+
+def test_bound_is_unavailable_when_case_sets_differ_in_a_shared_repeat(tmp_path: Path) -> None:
+    a = _write(
+        tmp_path / "a.jsonl",
+        [_record("c1", 0, "pass"), _record("c1", 1, "pass"), _record("c1", 2, "pass")],
+    )
+    b = _write(
+        tmp_path / "b.jsonl",
+        [_record("c1", 0, "fail"), _record("c1", 1, "fail"), _record("c2", 2, "fail")],
+    )
+    code, out, err = _verdict(a, b)
+    assert (code, err) == (0, "")
+    assert out.endswith("bound n/a (case sets differ in repeat 2)\n")
+
+
+def test_response_with_unicode_line_separator_is_one_record(tmp_path: Path) -> None:
+    response = "Order\u2028complete."
+    record = json.loads(_record("c1", 0, "pass"))
+    record["response_text"] = response
+    record["response_sha256"] = hashlib.sha256(response.encode()).hexdigest()
+    a = _write(tmp_path / "a.jsonl", [json.dumps(record, ensure_ascii=False)])
+    code, out, err = _verdict(a, ARM_B)
+    assert (code, err) == (0, "")
+    assert out.startswith("A 1/1 (100%)")
+
+
+def test_invalid_utf8_exits_2_naming_file_and_line(tmp_path: Path) -> None:
+    bad = _write(tmp_path / "bad.jsonl", [_record("c1", 0, "pass")])
+    with bad.open("ab") as file:
+        file.write(b"\xff\n")
+    code, out, err = _verdict(ARM_A, bad)
+    assert (code, out) == (2, "")
+    assert err.startswith(f"error: {bad}:2: invalid UTF-8")
 
 
 def test_invalid_line_exits_2_naming_file_and_line(tmp_path: Path) -> None:
