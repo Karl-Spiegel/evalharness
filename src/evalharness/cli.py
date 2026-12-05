@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import IO
 
 from evalharness.records import finalize
-from evalharness.schema import RECORD_SCHEMA, load_schema
+from evalharness.schema import CONTRACT, RECORD_SCHEMA, load_schema
 from evalharness.verdict import RecordFileError, UnknownCriterionError, load_records, render
 
 
@@ -33,7 +33,12 @@ def run(argv: Sequence[str], stdout: IO[str], stderr: IO[str]) -> int:
     )
     finalize_parser.add_argument("--in", dest="source", type=Path, required=True)
     finalize_parser.add_argument("--out", dest="target", type=Path, required=True)
+    schema_parser = commands.add_parser("schema", help="print a shipped contract schema")
+    schema_parser.add_argument("name", choices=["record", "coverage"])
     args = parser.parse_args(argv)
+    if args.command == "schema":
+        stdout.write((CONTRACT / f"{args.name}.schema.json").read_text(encoding="utf-8"))
+        return 0
     schema = load_schema(RECORD_SCHEMA)
     if args.command == "records":
         try:

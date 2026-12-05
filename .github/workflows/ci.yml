@@ -1,4 +1,5 @@
-# CI runs the same gate the agent and the pre-push hook run. Nothing more.
+# CI runs the same gate the agent and the pre-push hook run, and proves that the built wheel
+# works as an installed tool outside the checkout.
 name: ci
 on:
   push:
@@ -16,3 +17,22 @@ jobs:
       - uses: jdx/mise-action@v4
       - run: uv sync --locked
       - run: uv run poe check
+  wheel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v4
+      - run: uv build
+      - name: verdict from the installed wheel equals verdict in the checkout
+        run: |
+          expected=$(uv run evalharness verdict --a tests/fixtures/arm-a.jsonl --b tests/fixtures/arm-b.jsonl)
+          wheel=$(ls "$PWD"/dist/*.whl)
+          away=$(mktemp -d)
+          cp tests/fixtures/arm-a.jsonl tests/fixtures/arm-b.jsonl "$away"
+          cd "$away"
+          actual=$(uv tool run --isolated --from "$wheel" evalharness verdict --a arm-a.jsonl --b arm-b.jsonl)
+          echo "$actual"
+          test "$actual" = "$expected"
+          uv tool run --isolated --from "$wheel" evalharness schema record > record.schema.json
+          cmp record.schema.json "$GITHUB_WORKSPACE/docs/contract/record.schema.json"
