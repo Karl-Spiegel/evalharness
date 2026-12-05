@@ -255,3 +255,98 @@ def test_bound_counts_only_repeats_both_arms_ran(tmp_path: Path) -> None:
     code, out, _ = _verdict(a, b)
     assert code == 0
     assert "bound n/a (0 shared repeats)" in out
+
+
+def _counted(case_id: str, repeat: int, count: int | None, name: str = "findings") -> str:
+    """Return one valid record line whose one criterion carries `count`."""
+    record = json.loads(_record(case_id, repeat, "pass"))
+    record["criteria"] = {
+        name: {"verdict": "pass", "gating": True, "reason": None, "graded": None, "count": count}
+    }
+    return json.dumps(record)
+
+
+def test_count_adds_one_segment_after_the_unchanged_line() -> None:
+    code, out, err = _verdict(ARM_A, ARM_B, "--count", "correctness")
+    assert (code, err) == (0, "")
+    # The fixture criteria carry no count: every case is missing, never a count of 0.
+    assert out == FIXTURE_LINE.removesuffix("\n") + (
+        " | count correctness fewer n/a (B<A n/a, A<B n/a, ties n/a, pairs 0, missing 12, p n/a)\n"
+    )
+
+
+def test_count_segment_reports_direction_ties_missing_and_p(tmp_path: Path) -> None:
+    # Zar's deer legs as counts: B (foreleg) is lower in 8 cases, A (hind leg) in 2; c10 ties;
+    # c11 has no count in B and c12 runs only in A, so both are missing.
+    hind = [142, 140, 144, 144, 142, 146, 149, 150, 142, 148]
+    fore = [138, 136, 147, 139, 143, 141, 143, 145, 136, 146]
+    a = _write(
+        tmp_path / "a.jsonl",
+        [
+            *(_counted(f"c{i}", 0, v) for i, v in enumerate(hind)),
+            _counted("c10", 0, 0),
+            _counted("c11", 0, 2),
+            _counted("c12", 0, 1),
+        ],
+    )
+    b = _write(
+        tmp_path / "b.jsonl",
+        [
+            *(_counted(f"c{i}", 0, v) for i, v in enumerate(fore)),
+            _counted("c10", 0, 0),
+            _counted("c11", 0, None),
+        ],
+    )
+    code, out, _ = _verdict(a, b, "--count", "findings")
+    assert code == 0
+    assert out.endswith(
+        " | count findings fewer B (B<A 8, A<B 2, ties 1, pairs 11, missing 2, p 0.109)\n"
+    )
+
+
+def test_count_segment_pairs_case_means_over_repeats(tmp_path: Path) -> None:
+    # c1: A counts 0 and 2 (mean 1), B counts 2 and 2 (mean 2): A has fewer.
+    # c2: A counts 3 and 1, B counts 2 and 2: equal means, a tie.
+    # c3: A has a count only on repeat 0, B only on repeat 1: no shared repeat, missing.
+    a = _write(
+        tmp_path / "a.jsonl",
+        [
+            _counted("c1", 0, 0),
+            _counted("c1", 1, 2),
+            _counted("c2", 0, 3),
+            _counted("c2", 1, 1),
+            _counted("c3", 0, 1),
+            _counted("c3", 1, None),
+        ],
+    )
+    b = _write(
+        tmp_path / "b.jsonl",
+        [
+            _counted("c1", 0, 2),
+            _counted("c1", 1, 2),
+            _counted("c2", 0, 2),
+            _counted("c2", 1, 2),
+            _counted("c3", 0, None),
+            _counted("c3", 1, 1),
+        ],
+    )
+    out = _verdict(a, b, "--count", "findings")[1]
+    assert out.endswith(
+        " | count findings fewer A (B<A 0, A<B 1, ties 1, pairs 2, missing 1, p 1)\n"
+    )
+
+
+def test_count_segment_uses_the_arm_labels(tmp_path: Path) -> None:
+    a = _write(tmp_path / "a.jsonl", [_counted("c1", 0, 1)])
+    b = _write(tmp_path / "b.jsonl", [_counted("c1", 0, 1)])
+    out = _verdict(a, b, "--label-a", "base", "--label-b", "cand", "--count", "findings")[1]
+    assert out.endswith(
+        " | count findings fewer neither "
+        "(cand<base 0, base<cand 0, ties 1, pairs 1, missing 0, p n/a)\n"
+    )
+
+
+def test_count_of_an_unknown_criterion_exits_2(tmp_path: Path) -> None:
+    code, out, err = _verdict(ARM_A, ARM_B, "--count", "findings")
+    assert (code, out) == (2, "")
+    assert err == "error: criterion 'findings' is in no record of arm A or arm B\n"

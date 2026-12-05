@@ -14,7 +14,7 @@ One record per case, per arm, per repeat. The full contract is `docs/contract/re
 
 - `case_id`, `arm`, `repeat`: which case, which configuration, which run.
 - `response_text` and `response_sha256`: the answer and its digest, or null for no answer.
-- `criteria`: one verdict per criterion, `pass`, `fail` or `unscored`, and whether it gates. A criterion may also carry `votes`, the single votes of the judge in call order. The `verdict` stays the judge's decision.
+- `criteria`: one verdict per criterion, `pass`, `fail` or `unscored`, and whether it gates. A criterion may also carry `votes`, the single votes of the judge in call order. The `verdict` stays the judge's decision. A criterion may also carry `count`, an integer of at least 0 for the case, such as the findings of one kind. Absent or null means no count, never 0.
 - `overall`: the case verdict, computed by the harness.
 - `judge`: the judge model and the digest of its prompt, or null when unjudged.
 - `cost`: a basis of `priced`, `self_hosted` or `unpriced`, and an amount only when priced.
@@ -41,7 +41,7 @@ The headline pass rate is passes over every case the arm ran. A case that failed
 
 - The contract: the record and coverage schemas in `docs/contract/`, the campaign protocol in `docs/protocol.md`, and four proposed rulings in `docs/DECISIONS.md`.
 - The statistics: `src/evalharness/stats.py`, with paired flips and their exact McNemar test, Cohen's kappa, Krippendorff's alpha, the single-run rule and the paired Student-t bound, each tested against a published example. The exact McNemar test over the discordant cases, one pair per case across its repeats, is the gate of a climb step: the candidate must win more cases than it loses and the two-sided p must clear the threshold, so a significant loss rejects it. The repeat bound measures repeat noise and needs several repeats before it says anything.
-- The verdict command: `uv run evalharness verdict --a A.jsonl --b B.jsonl` prints one line that compares two arms.
+- The verdict command: `uv run evalharness verdict --a A.jsonl --b B.jsonl` prints one line that compares two arms. With `--count CRITERION`, it adds one segment: the exact sign test over cases on that criterion's `count`, one pair for each case. A case's value is its mean count over the repeats that both arms counted. The segment names the arm with fewer, the pairs, the ties, the missing cases and the two-sided p. A case without a count in either arm is missing, never 0. The headline and the other segments do not change.
 - The finalize command: `uv run evalharness records finalize --in X.jsonl --out Y.jsonl` sets `overall` in each record from its criteria by the rule above, and validates each record. A runner in another language writes the criteria only, so the rule lives in one place (`evalharness.records.overall`). An input `overall` that differs from the rule is an error. A failure names the file, the line and the field, exits 2, and writes no output file.
 
 ## What is deliberately absent
