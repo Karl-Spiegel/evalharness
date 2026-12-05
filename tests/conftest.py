@@ -14,6 +14,16 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from hypothesis import settings
+from hypothesis.configuration import set_hypothesis_home_dir
+
+# The Python standard sets 50 generated examples per test case. This caps the six
+# cases at 300 passing examples. The cap limits JSONL reads and writes while the
+# generators vary arm overlap, repeat counts, and record data.
+settings.register_profile(
+    "evalharness", deadline=None, derandomize=True, database=None, max_examples=50
+)
+settings.load_profile("evalharness")
 
 # Node ids of tests that may run at production scale. Add a row deliberately, with a
 # justification in the diff. The drift test fails when this set and the marked tests differ.
@@ -46,6 +56,14 @@ POISONED_BINARIES = ("gh", "aws", "gcloud", "az", "op", "kubectl", "docker", "ss
 MARKED_FULL_SCALE: set[str] = set()
 
 
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """Keep collection and report caches in the pytest temporary directory."""
+    factory: object = getattr(session.config, "_tmp_path_factory", None)
+    assert isinstance(factory, pytest.TempPathFactory)
+    set_hypothesis_home_dir(factory.getbasetemp() / "hypothesis")
+    session.config.add_cleanup(lambda: set_hypothesis_home_dir(None))
+
+
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     """Record every test that carries the full_scale marker (consumed by the drift test)."""
     for item in items:
@@ -73,7 +91,9 @@ def _poison_binaries(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]
 
 
 @pytest.fixture(autouse=True)
-def _hermetic_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _hermetic_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[None]:
     """Closed-allowlist environment with every user path rooted in the per-test tmp dir."""
     for key in list(os.environ):
         if key in ENV_ALLOW_EXACT or key.startswith(ENV_ALLOW_PREFIX):
@@ -86,3 +106,9 @@ def _hermetic_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
     monkeypatch.setenv("XDG_DATA_HOME", str(home / ".local" / "share"))
     monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local" / "state"))
+    # Hypothesis can cache Unicode data and constants with its database off.
+    set_hypothesis_home_dir(tmp_path / "hypothesis")
+    try:
+        yield
+    finally:
+        set_hypothesis_home_dir(tmp_path_factory.getbasetemp() / "hypothesis")
