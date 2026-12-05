@@ -26,6 +26,7 @@ AGENT = Path(__file__).resolve().parent / "fake_agent.sh"
 TIMEOUT_S = 6
 # inspect: inspect_ai.util.subprocess(timeout=); limit: Task(time_limit=); coreutils: wrap in timeout(1).
 MODE = os.environ.get("LONGRUN_MODE", "coreutils")
+ONCE = bool(os.environ.get("LONGRUN_ONCE"))  # one case that errors once, scored with score_on_error, then eval_retry
 
 
 def repo(out: Path) -> Path:
@@ -46,6 +47,10 @@ def clone_and_run(out: Path):  # noqa: ANN201
 
     async def solve(state: TaskState, generate: Generate) -> TaskState:  # noqa: ARG001
         started = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        if state.sample_id == "once" and not (out / "once-ran").exists():  # fails on the first run only
+            (out / "once-ran").touch()
+            state.metadata.update(answer_is_null=True, failure_class="framework_error", started_at=started, wall_ms=0, harness_ms=0)
+            raise RuntimeError("system under test crashed once")
         t0 = time.perf_counter()
         work = Path(tempfile.mkdtemp(prefix=f"case-{state.sample_id}-", dir=out))
         clone = work / "repo"
@@ -113,16 +118,33 @@ def longrun(out: str) -> Task:
     cases.append(Sample(id="slow", input="review", metadata={"sleep_s": 30, "use_file": False}))
     if os.environ.get("LONGRUN_ONLY_SLOW"):
         cases = cases[-2:]
+    if ONCE:
+        cases = [Sample(id="once", input="review", metadata={"sleep_s": 1, "use_file": False})]
     limit = TIMEOUT_S if MODE == "limit" else None
     return Task(dataset=MemoryDataset(cases), solver=clone_and_run(o), scorer=record_writer(o), time_limit=limit)
+
+
+def summary(out: Path, log) -> None:  # noqa: ANN001
+    """Print what the finding cites: each record, each sample error, duplicate keys, the peak of live agents."""
+    recs = [json.loads(line) for line in (out / "report.jsonl").read_text().splitlines()]
+    for r in recs:
+        print("REC", r["case_id"], r["repeat"], r["failure_class"], "wall_ms", r["latency"]["wall_ms"])
+    keys = [(r["case_id"], r["repeat"]) for r in recs]; print("DUP keys", sorted({k for k in keys if keys.count(k) > 1}))  # noqa: E702
+    for s in log.samples or []:
+        print("SAMPLE", s.id, "scores", {k: v.value for k, v in (s.scores or {}).items()}, "error", s.error and s.error.message[:80], "limit", s.limit and s.limit.type, "model events", sum(e.event == "model" for e in s.events))
+    steps = sorted((float(w[3]), 1 if w[0] == "start" else -1) for w in map(str.split, (out / "ledger").read_text().splitlines() if (out / "ledger").exists() else []) if w)
+    live = [sum(d for _, d in steps[: i + 1]) for i in range(len(steps))]
+    print("LEDGER starts", sum(d > 0 for _, d in steps), "ends", sum(d < 0 for _, d in steps), "peak live agents", max(live, default=0))
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "run":
         out = Path(sys.argv[2]).resolve()
         out.mkdir(parents=True, exist_ok=True)
-        eval(longrun(str(out)), model="mockllm/model", max_samples=2, fail_on_error=False,
-             log_dir=str(out / "logs"), log_buffer=1, display="plain")
+        [log] = eval(longrun(str(out)), model="mockllm/model", max_samples=2, fail_on_error=False, score_on_error=ONCE,
+                     log_dir=str(out / "logs"), log_buffer=1, display="plain")
     else:
-        [log] = eval_retry(sys.argv[2], max_samples=2, log_dir=str(Path(sys.argv[3]).resolve() / "logs"), display="plain")
+        out = Path(sys.argv[3]).resolve()
+        [log] = eval_retry(sys.argv[2], max_samples=2, score_on_error=ONCE, log_dir=str(out / "logs"), display="plain")
         print("retry:", log.status, len(log.samples or []))
+    summary(out, log)

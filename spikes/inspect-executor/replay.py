@@ -9,6 +9,7 @@ import hashlib
 import json
 import sys
 import time
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -99,3 +100,11 @@ if __name__ == "__main__":
     )
     for log in logs:
         print(log.eval.task, log.status, log.location, "samples:", len(log.samples or []))
+    for log in logs:  # the headline from the log alone: every per-epoch row; passes from Score.value
+        rows = log.samples or []
+        sc = [(s.scores or {}).get("record_writer") for s in rows]
+        print("DENOM", log.eval.task, "passes/rows", f"{sum(1 for v in sc if v and v.value['overall'] == 'pass')}/{len(rows)}",
+              "rows without score", sc.count(None), "overall", Counter(v.value["overall"] for v in sc if v))
+        print("ORDER", log.eval.task, "first start", min(s.started_at for s in rows), "last end", max(s.completed_at for s in rows))
+    print("NATIVE", (s := logs[0].samples[0]).id, s.epoch, "Score.value", s.scores["record_writer"].value, "events", Counter(e.event for e in s.events))
+    print("NATIVE EvalSample fields", sorted(type(s).model_fields), "Score fields", sorted(type(s.scores["record_writer"]).model_fields))
