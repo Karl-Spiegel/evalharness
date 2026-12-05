@@ -1,15 +1,17 @@
 """Command-line entry point. Parses arguments, builds dependencies, calls the library."""
 
 import argparse
+import contextlib
 import signal
 import sys
 import threading
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from types import FrameType
 from typing import IO
 
-from evalharness.cases import CaseSetError
+from evalharness.cases import CaseSetError, load_cases, load_judge
+from evalharness.judge import JudgeError, judge_file
 from evalharness.records import finalize
 from evalharness.runner import Interrupted, start
 from evalharness.schema import CONTRACT, RECORD_SCHEMA, load_schema
@@ -45,11 +47,12 @@ def run(argv: Sequence[str], stdout: IO[str], stderr: IO[str]) -> int:
     run_parser.add_argument("--timeout", type=float, required=True, help="seconds for each run")
     run_parser.add_argument("--repeats", type=int, default=1, help="runs of each case and arm")
     run_parser.add_argument("--jobs", type=int, default=1, help="runs at the same time")
+    _add_judge(commands)
     schema_parser = commands.add_parser("schema", help="print a shipped contract schema")
     schema_parser.add_argument("name", choices=["record", "coverage"])
     args = parser.parse_args(argv)
-    if args.command == "run":
-        return _run(args, stdout, stderr)
+    if args.command in {"run", "judge"}:
+        return (_run if args.command == "run" else _judge)(args, stdout, stderr)
     if args.command == "schema":
         stdout.write((CONTRACT / f"{args.name}.schema.json").read_text(encoding="utf-8"))
         return 0
@@ -77,21 +80,16 @@ def _run(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> int:
     if args.repeats < 1 or args.jobs < 1 or args.timeout <= 0:
         stderr.write("error: --repeats and --jobs must be at least 1, --timeout above 0\n")
         return 2
-    # A signal that the parent made the CLI ignore stays ignored. Only the main thread can set one.
-    main = threading.current_thread() is threading.main_thread()
-    handled = [
-        s for s in (signal.SIGINT, signal.SIGTERM) if main and signal.getsignal(s) != signal.SIG_IGN
-    ]
-    previous = {s: signal.signal(s, _stop) for s in handled}
     try:
-        plan, results, crashes = start(
-            args.cases,
-            args.arms,
-            args.out,
-            repeats=args.repeats,
-            jobs=args.jobs,
-            timeout_s=args.timeout,
-        )
+        with _signals():
+            plan, results, crashes = start(
+                args.cases,
+                args.arms,
+                args.out,
+                repeats=args.repeats,
+                jobs=args.jobs,
+                timeout_s=args.timeout,
+            )
     except (CaseSetError, RecordFileError) as e:
         stderr.write(f"error: {e}\n")
         return 2
@@ -99,9 +97,6 @@ def _run(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> int:
         name = signal.Signals(e.args[0]).name
         stderr.write(f"error: interrupted by {name}; the killed runs wrote no record\n")
         return 128 + e.args[0]
-    finally:
-        for s, handler in previous.items():
-            signal.signal(s, handler)
     status = 0
     for crash in crashes:
         stderr.write(f"error: a run crashed and wrote no record: {crash}\n")
@@ -114,6 +109,71 @@ def _run(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> int:
             )
             status = 1
     return status
+
+
+def _add_judge(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """Add the `judge` command and its arguments."""
+    parser = commands.add_parser(
+        "judge", help="judge each criterion of stored responses with votes; write records"
+    )
+    parser.add_argument("--in", dest="source", type=Path, required=True, help="records")
+    parser.add_argument("--cases", type=Path, required=True, help="the case set folder")
+    parser.add_argument("--judge", type=Path, required=True, help="the judge file (JSON)")
+    parser.add_argument("--out", dest="target", type=Path, required=True, help="records")
+    parser.add_argument("--timeout", type=float, required=True, help="seconds for a call")
+    parser.add_argument("--votes", type=int, default=3, help="calls for each criterion")
+    parser.add_argument("--jobs", type=int, default=1, help="calls at the same time")
+    parser.add_argument(
+        "--allow-same-model",
+        action="store_true",
+        help="judge a record that the judge model served",
+    )
+
+
+def _judge(args: argparse.Namespace, _stdout: IO[str], stderr: IO[str]) -> int:
+    """Run the `judge` command: 0 when it wrote the output, 1 when a call crashed, 2 on refusal."""
+    if args.votes < 1 or args.jobs < 1 or args.timeout <= 0:
+        stderr.write("error: --votes and --jobs must be at least 1, --timeout above 0\n")
+        return 2
+    try:
+        with _signals():
+            crashes = judge_file(
+                args.source,
+                load_cases(args.cases),
+                load_judge(args.judge),
+                args.target,
+                load_schema(RECORD_SCHEMA),
+                votes=args.votes,
+                jobs=args.jobs,
+                timeout_s=args.timeout,
+                allow_same_model=args.allow_same_model,
+            )
+    except (CaseSetError, RecordFileError, JudgeError) as e:
+        stderr.write(f"error: {e}\n")
+        return 2
+    except Interrupted as e:
+        name = signal.Signals(e.args[0]).name
+        stderr.write(f"error: interrupted by {name}; the finished votes stay on disk\n")
+        return 128 + e.args[0]
+    for crash in crashes:
+        stderr.write(f"error: a judge call crashed; start again: {crash}\n")
+    return 1 if crashes else 0
+
+
+@contextlib.contextmanager
+def _signals() -> Iterator[None]:
+    """Turn SIGINT and SIGTERM into `Interrupted` while the block runs."""
+    # A signal that the parent made the CLI ignore stays ignored. Only the main thread can set one.
+    main = threading.current_thread() is threading.main_thread()
+    handled = [
+        s for s in (signal.SIGINT, signal.SIGTERM) if main and signal.getsignal(s) != signal.SIG_IGN
+    ]
+    previous = {s: signal.signal(s, _stop) for s in handled}
+    try:
+        yield
+    finally:
+        for s, handler in previous.items():
+            signal.signal(s, handler)
 
 
 def _stop(signum: int, _frame: FrameType | None) -> None:
