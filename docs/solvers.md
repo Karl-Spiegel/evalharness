@@ -84,4 +84,5 @@ A JSON list of arms:
 - A fixture commit that is not in its repository refuses the run before any command starts (exit 2).
 - A run that crashed the harness writes no record. Then its arm did not run every case: the command names the arm on stderr and exits 1 (protocol step 5). Start it again to finish the arm.
 - A `framework_error` run keeps its record in the JSONL as evidence, but does not count in `cases_run`: the system did not run. Its arm is incomplete and the command exits 1. A second start skips it; remove its run folder to run it again.
-- SIGINT or SIGTERM kills the process group of each active command and starts no new run. A killed run writes no record. The command exits 128 plus the signal number. A second start runs the killed runs again.
+- SIGINT or SIGTERM stops the campaign: no new run starts, and the process group of each active command is killed. A run whose command the stop killed writes no record. A command that exited before the stop keeps its record. A fixture clone in progress runs to its end, then its run writes no record. The command exits 128 plus the signal number, and ignores a second signal while it stops. A signal that the parent set to "ignore" stays ignored. A second start runs the stopped runs again.
+- The fixture git commands run in their own session, so a Ctrl-C at the terminal does not reach them.

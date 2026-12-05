@@ -2,8 +2,12 @@
 
 import io
 import json
+import os
+import select
 import signal
 import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -146,18 +150,48 @@ def test_a_framework_error_does_not_count_as_a_run_case(tmp_path: Path) -> None:
     assert "arm a ran 0 of 1 cases in full" in err
 
 
-@pytest.mark.parametrize("name", ["INT", "TERM"])
-def test_a_signal_kills_the_active_run_and_starts_no_other(tmp_path: Path, name: str) -> None:
+# The CLI in a child with a known disposition: SIGINT raises, also when pytest ignores it.
+CHILD = """import signal, sys
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+from evalharness.cli import main
+sys.exit(main())
+"""
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_kills_the_active_group_and_starts_no_other_run(
+    tmp_path: Path, sig: signal.Signals
+) -> None:
     _case(tmp_path, "c1")
     _case(tmp_path, "c2")
-    # The command signals the harness, then blocks on a FIFO that nothing writes until killed.
-    script = f'mkfifo held; kill -{name} "$PPID"; cat held'
-    _arms(tmp_path, {"label": "a", "command": ["sh", "-c", script]})
-    code, _, err = _start(tmp_path)
-    runs = tmp_path / "out" / "runs" / "a"
-    assert (code, "interrupted" in err) == (128 + getattr(signal, f"SIG{name}"), True)
-    assert not (runs / "c1" / "0" / "record.json").exists()
-    assert not (runs / "c2").exists()
+    held, ready = tmp_path / "held", tmp_path / "ready"
+    os.mkfifo(held)
+    os.mkfifo(ready)
+    # The shell and its background child hold the write end of held; EOF means both are dead.
+    script = 'exec 3>"$1"; sleep 1000 & echo > "$2"; wait'
+    _arms(tmp_path, {"label": "a", "command": ["sh", "-c", script, "sh", str(held), str(ready)]})
+    reader = os.open(held, os.O_RDONLY | os.O_NONBLOCK)
+    argv = ["run", "--cases", str(tmp_path / "cases"), "--arms", str(tmp_path / "arms.json")]
+    argv += ["--out", str(tmp_path / "out"), "--timeout", "1000"]
+    child = subprocess.Popen([sys.executable, "-c", CHILD, *argv])  # noqa: S603 - the test CLI
+    ready.read_text()  # the command runs
+    child.send_signal(sig)
+    assert child.wait(timeout=60) == 128 + sig
+    # EOF: the group is dead. The timeout is far away, so only the stop can have killed it.
+    assert select.select([reader], [], [], 60)[0] == [reader]
+    assert os.read(reader, 1) == b""
+    os.close(reader)
+    assert not (tmp_path / "out" / "runs" / "a" / "c1" / "0" / "record.json").exists()
+    assert not (tmp_path / "out" / "runs" / "a" / "c2").exists()
+
+
+def test_the_run_command_works_off_the_main_thread(tmp_path: Path) -> None:
+    _case(tmp_path, "c1", "the answer")
+    _arms(tmp_path, {"label": "a", "command": ECHO})
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        code = pool.submit(_start, tmp_path).result()[0]
+    assert (code, _records(tmp_path, "a")[0]["response_text"]) == (0, "the answer")
 
 
 def test_a_relative_out_gives_the_command_absolute_paths(
@@ -331,11 +365,13 @@ def test_an_arm_that_did_not_run_every_case_fails_loudly(
     _arms(tmp_path, {"label": "a", "command": ECHO})
     real = runner.run_one
 
-    def crash_on_c2(plan: runner.Plan, arm: Arm, case: Case, repeat: int) -> bool:
+    def crash_on_c2(
+        plan: runner.Plan, arm: Arm, case: Case, repeat: int, cancel: runner.Cancel
+    ) -> bool:
         if case.case_id == "c2":
             msg = "boom"
             raise RuntimeError(msg)
-        return real(plan, arm, case, repeat)
+        return real(plan, arm, case, repeat, cancel)
 
     monkeypatch.setattr(runner, "run_one", crash_on_c2)
     code, _, err = _start(tmp_path)

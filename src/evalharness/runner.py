@@ -17,11 +17,10 @@ import tempfile
 import threading
 import time
 from collections.abc import Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor, wait
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from types import FrameType
 
 from evalharness.cases import (
     BRACED,
@@ -41,23 +40,32 @@ from evalharness.verdict import load_records
 
 type FailureClass = str
 
-# The process of each active command. A signal handler kills each group and stops new starts.
-_active: set[subprocess.Popen[bytes]] = set()
-_lock = threading.Lock()
-_signals: list[int] = []  # the signals received; not empty means stop
+
+class Interrupted(BaseException):  # as KeyboardInterrupt, so no `except Exception` holds it
+    """SIGINT or SIGTERM (args[0]) stopped the campaign; the killed runs wrote no record."""
 
 
-class Interrupted(Exception):  # noqa: N818 - the name states what happened, as KeyboardInterrupt
-    """A signal (args[0]) stopped the run; the active runs were killed and wrote no record."""
+class Cancelled(Exception):  # noqa: N818 - the name states what happened
+    """The campaign stopped before this run started its command, or killed the command."""
 
 
-def _interrupt(signum: int, _frame: FrameType | None) -> None:
-    """Stop new starts and kill the process group of each active command."""
-    _signals.append(signum)
-    with _lock:
-        for process in _active:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
+@dataclass
+class Cancel:
+    """The stop of one `execute` call: the event, the active commands and the commands it killed."""
+
+    event: threading.Event = field(default_factory=threading.Event)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    active: set[subprocess.Popen[bytes]] = field(default_factory=set)
+    killed: set[subprocess.Popen[bytes]] = field(default_factory=set)
+
+    def stop(self) -> None:
+        """Stop new starts and kill the process group of each active command."""
+        with self.lock:
+            self.event.set()
+            for process in self.active:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                self.killed.add(process)
 
 
 @dataclass(frozen=True)
@@ -89,6 +97,7 @@ def _git(*args: str | Path) -> str:
         capture_output=True,
         text=True,
         stdin=subprocess.DEVNULL,
+        start_new_session=True,  # a Ctrl-C at the terminal does not reach it
     )
     return result.stdout.strip()
 
@@ -154,37 +163,44 @@ def _fill(text: str, values: Mapping[str, str]) -> str:
 
 
 def _execute(
-    argv: Sequence[str], cwd: Path, env: Mapping[str, str], folder: Path, timeout_s: float
+    argv: Sequence[str], env: Mapping[str, str], folder: Path, timeout_s: float, cancel: Cancel
 ) -> int | None:
     """Run the command in its own process group; return its exit status, or None at the timeout.
 
     stdout and stderr go to files, not pipes, so a grandchild that keeps them open cannot hold
     the run. At the timeout the whole process group is killed.
+
+    Raises:
+        Cancelled: when the stop came before the start, or killed the command.
     """
     with (folder / "stdout").open("wb") as out, (folder / "stderr").open("wb") as err:
-        process = subprocess.Popen(  # noqa: S603 - the arm file is the operator's command
-            argv,
-            cwd=cwd,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=out,
-            stderr=err,
-            start_new_session=True,
-        )
-        with _lock:
-            _active.add(process)
+        with cancel.lock:  # the check and the start are one step for `Cancel.stop`
+            if cancel.event.is_set():
+                raise Cancelled
+            process = subprocess.Popen(  # noqa: S603 - the arm file is the operator's command
+                argv,
+                cwd=folder / "work",
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                start_new_session=True,
+            )
+            cancel.active.add(process)
         try:
-            if _signals:  # the signal came before the add, so its handler did not see this group
-                os.killpg(process.pid, signal.SIGKILL)
-            return process.wait(timeout=timeout_s)
+            status = process.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
             # The child is not reaped yet, so its process group id still names this group.
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
             return None
         finally:
-            with _lock:
-                _active.discard(process)
+            with cancel.lock:
+                cancel.active.discard(process)
+    # A command that exited by itself keeps its result, also when the stop came after the exit.
+    if status == -signal.SIGKILL and process in cancel.killed:
+        raise Cancelled
+    return status
 
 
 def _answer(arm: Arm, folder: Path) -> tuple[FailureClass, str | None]:
@@ -202,13 +218,15 @@ def _answer(arm: Arm, folder: Path) -> tuple[FailureClass, str | None]:
 
 
 def _outcome(
-    arm: Arm, case: Case, folder: Path, plan: Plan
+    arm: Arm, case: Case, folder: Path, plan: Plan, cancel: Cancel
 ) -> tuple[FailureClass, str | None, int]:
     """Run the command of one run; return the failure class, the answer and the command time."""
     work, input_dir, output = folder / "work", folder / "input", folder / "output"
     try:
         _prepare(case, work, input_dir)
     except (OSError, subprocess.CalledProcessError) as e:
+        if cancel.event.is_set():  # the preparation may have failed from the stop
+            raise Cancelled from e
         (folder / "harness-error.txt").write_text(f"{e}\n", encoding="utf-8")
         return "framework_error", None, 0
     values = {
@@ -222,14 +240,11 @@ def _outcome(
     env.update({k: _fill(os.path.expandvars(v), values) for k, v in arm.env.items()})
     start = time.monotonic()
     try:
-        status = _execute(
-            [_fill(p, values) for p in arm.command], work, env, folder, plan.timeout_s
-        )
+        argv = [_fill(p, values) for p in arm.command]
+        status = _execute(argv, env, folder, plan.timeout_s, cancel)
     except OSError as e:
         (folder / "harness-error.txt").write_text(f"{e}\n", encoding="utf-8")
         return "framework_error", None, 0
-    if _signals:
-        raise Interrupted(_signals[0])
     command_ms = round((time.monotonic() - start) * 1000)
     (folder / "exit.json").write_text(
         json.dumps({"exit": status, "timed_out": status is None}) + "\n"
@@ -251,13 +266,17 @@ def _write_atomic(path: Path, text: str) -> None:
     Path(f.name).replace(path)
 
 
-def run_one(plan: Plan, arm: Arm, case: Case, repeat: int) -> bool:
-    """Run one case once in one arm and write its record; return False when it ran before."""
+def run_one(plan: Plan, arm: Arm, case: Case, repeat: int, cancel: Cancel | None = None) -> bool:
+    """Run one case once in one arm and write its record; return False when it ran before.
+
+    Raises Cancelled, and writes no record, when cancel stopped the run.
+    """
+    cancel = cancel or Cancel()
     folder = run_dir(plan, arm, case, repeat)
     if (folder / "record.json").exists():
         return False
-    if _signals:
-        raise Interrupted(_signals[0])
+    if cancel.event.is_set():
+        raise Cancelled
     if folder.exists():
         _remove(folder)
     folder.mkdir(parents=True)
@@ -265,7 +284,7 @@ def run_one(plan: Plan, arm: Arm, case: Case, repeat: int) -> bool:
     start = time.monotonic()
     (folder / "prompt.md").write_text(case.prompt, encoding="utf-8")
     (folder / "output").mkdir()
-    failure, text, command_ms = _outcome(arm, case, folder, plan)
+    failure, text, command_ms = _outcome(arm, case, folder, plan, cancel)
     unscored: Verdict = "unscored"
     record: dict[str, Json] = {
         "schema_version": "1",
@@ -301,22 +320,20 @@ def run_one(plan: Plan, arm: Arm, case: Case, repeat: int) -> bool:
 def execute(plan: Plan, jobs: int) -> list[str]:
     """Run every unfinished run with at most jobs at a time; return one line for each crash.
 
-    Raises:
-        Interrupted: when SIGINT or SIGTERM arrived. No run starts after it.
+    An exception in the waiting thread (KeyboardInterrupt, or `Interrupted` from the handler of
+    the CLI) stops the campaign: no run starts after it, the process group of each active command
+    is killed, the killed runs write no record, and the exception goes on after the workers end.
     """
     runs = order(plan)
-    _signals.clear()
-    # A signal that the parent made the CLI ignore stays ignored, as with KeyboardInterrupt.
-    handled = [s for s in (signal.SIGINT, signal.SIGTERM) if signal.getsignal(s) != signal.SIG_IGN]
-    previous = {s: signal.signal(s, _interrupt) for s in handled}
-    try:
-        with ThreadPoolExecutor(max_workers=jobs) as pool:
-            futures = [pool.submit(run_one, plan, *run) for run in runs]
-    finally:
-        for s, handler in previous.items():
-            signal.signal(s, handler)
-    if _signals:
-        raise Interrupted(_signals[0])
+    cancel = Cancel()
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        try:
+            futures = [pool.submit(run_one, plan, *run, cancel) for run in runs]
+            wait(futures)
+        except BaseException:
+            cancel.stop()
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise  # leaving the `with` waits for the workers first
     crashes = []
     for (arm, case, repeat), future in zip(runs, futures, strict=True):
         error = future.exception()

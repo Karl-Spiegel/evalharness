@@ -3,8 +3,10 @@
 import argparse
 import signal
 import sys
+import threading
 from collections.abc import Sequence
 from pathlib import Path
+from types import FrameType
 from typing import IO
 
 from evalharness.cases import CaseSetError
@@ -75,6 +77,12 @@ def _run(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> int:
     if args.repeats < 1 or args.jobs < 1 or args.timeout <= 0:
         stderr.write("error: --repeats and --jobs must be at least 1, --timeout above 0\n")
         return 2
+    # A signal that the parent made the CLI ignore stays ignored. Only the main thread can set one.
+    main = threading.current_thread() is threading.main_thread()
+    handled = [
+        s for s in (signal.SIGINT, signal.SIGTERM) if main and signal.getsignal(s) != signal.SIG_IGN
+    ]
+    previous = {s: signal.signal(s, _stop) for s in handled}
     try:
         plan, results, crashes = start(
             args.cases,
@@ -91,6 +99,9 @@ def _run(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> int:
         name = signal.Signals(e.args[0]).name
         stderr.write(f"error: interrupted by {name}; the killed runs wrote no record\n")
         return 128 + e.args[0]
+    finally:
+        for s, handler in previous.items():
+            signal.signal(s, handler)
     status = 0
     for crash in crashes:
         stderr.write(f"error: a run crashed and wrote no record: {crash}\n")
@@ -103,6 +114,13 @@ def _run(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> int:
             )
             status = 1
     return status
+
+
+def _stop(signum: int, _frame: FrameType | None) -> None:
+    """Stop the campaign; ignore a second signal, so that it cannot cut the cleanup short."""
+    for s in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(s, signal.SIG_IGN)
+    raise Interrupted(signum)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
