@@ -3,8 +3,11 @@
 import io
 import json
 from pathlib import Path
+from random import Random
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from evalharness.cli import run
 from evalharness.records import overall
@@ -29,6 +32,28 @@ def test_overall_follows_the_schema_rule(
     criteria: list[tuple[Verdict, bool]], expected: Verdict
 ) -> None:
     assert overall(criteria) == expected
+
+
+_CRITERIA = st.lists(st.tuples(st.sampled_from(("pass", "fail", "unscored")), st.booleans()))
+_SEVERITY: dict[Verdict, int] = {"pass": 0, "unscored": 1, "fail": 2}
+
+
+@given(_CRITERIA)
+def test_overall_is_the_most_severe_gating_verdict(criteria: list[tuple[Verdict, bool]]) -> None:
+    gating = [verdict for verdict, gates in criteria if gates]
+    assert overall(criteria) == max(gating, key=_SEVERITY.__getitem__, default="pass")
+
+
+@given(_CRITERIA, _CRITERIA, st.randoms())
+def test_order_and_non_gating_criteria_never_change_overall(
+    criteria: list[tuple[Verdict, bool]],
+    extra: list[tuple[Verdict, bool]],
+    random: Random,
+) -> None:
+    non_gating = [(verdict, False) for verdict, _ in extra]
+    shuffled = [*criteria, *non_gating]
+    random.shuffle(shuffled)
+    assert overall(shuffled) == overall(criteria)
 
 
 def _lines(path: Path) -> list[dict[str, object]]:
