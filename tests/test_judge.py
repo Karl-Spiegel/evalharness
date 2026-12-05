@@ -308,6 +308,19 @@ def test_a_judge_that_echoes_the_shipped_prompt_is_unscored(tmp_path: Path) -> N
     assert _field(_out(tmp_path)[0], "criteria", "found")["votes"] == ["unscored"]
 
 
+def test_a_resume_reads_a_saved_answer_again_with_the_current_parser(tmp_path: Path) -> None:
+    # A vote folder from a parser that read the first line: its marker says pass.
+    calls = tmp_path / "calls"
+    _setup(tmp_path, _record(), script=f"echo x >> {calls}; echo PASS; echo 'supporting words'")
+    _judge(tmp_path, "--votes", "1")
+    old = {"vote": "pass", "reason": "supporting words", "exit": 0, "timeout_s": 20.0}
+    for marker in (tmp_path / "out.votes").glob("*/0/vote.json"):
+        marker.write_text(json.dumps(old), encoding="utf-8")
+    _judge(tmp_path, "--votes", "1")
+    assert _field(_out(tmp_path)[0], "criteria", "found")["votes"] == ["unscored"]
+    assert calls.read_text().count("x") == 2  # one call for each criterion, none on the resume
+
+
 def test_a_resume_with_another_timeout_calls_again_for_a_vote_that_timed_out(
     tmp_path: Path,
 ) -> None:

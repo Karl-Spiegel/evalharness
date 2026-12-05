@@ -7,7 +7,6 @@ The criterion verdict is the strict majority of the votes. The harness, never th
 `overall`. The judge never runs an arm.
 """
 
-import contextlib
 import functools
 import hashlib
 import json
@@ -68,17 +67,29 @@ def majority(votes: Sequence[Vote]) -> Vote:
     return UNSCORED
 
 
+def _answer(folder: Path) -> Vote:
+    """Return the vote of the saved `stdout` of a call that exited 0; non-UTF-8 is unscored."""
+    try:
+        return parse((folder / "stdout").read_bytes().decode("utf-8"))
+    except UnicodeDecodeError:
+        return UNSCORED
+
+
 def call(argv: Sequence[str], prompt: str, folder: Path, timeout_s: float, cancel: Cancel) -> Vote:
     """Return one vote; a folder with `vote.json` holds a finished call, so it is not repeated.
 
     A timeout, a non-zero exit, non-UTF-8 output or an answer that does not parse is unscored.
     A vote that a timeout made under another `timeout_s` is not finished, so the call runs again.
+    A finished call with exit 0 is parsed again from its saved `stdout`, so the vote follows the
+    parser of this run, not the parser of the run that made the call.
     """
     marker = folder / "vote.json"
     if marker.exists():
         match json.loads(marker.read_text(encoding="utf-8")):
             case {"exit": None, "timeout_s": old} if old != timeout_s:
                 pass  # the old timeout made this vote: the call runs again
+            case {"exit": 0} if (folder / "stdout").is_file():
+                return _answer(folder)
             case {"vote": "pass" | "fail" | "unscored" as vote, "reason": str() | None as reason}:
                 return Vote(vote, reason)
             case _:
@@ -90,10 +101,7 @@ def call(argv: Sequence[str], prompt: str, folder: Path, timeout_s: float, cance
     status = run_command(
         argv, os.environ, folder, timeout_s, cancel, cwd=folder, stdin=folder / "prompt.md"
     )
-    vote = UNSCORED
-    if status == 0:
-        with contextlib.suppress(UnicodeDecodeError):
-            vote = parse((folder / "stdout").read_bytes().decode("utf-8"))
+    vote = _answer(folder) if status == 0 else UNSCORED
     payload = {"vote": vote.vote, "reason": vote.reason, "exit": status, "timeout_s": timeout_s}
     write_atomic(marker, json.dumps(payload, ensure_ascii=False) + "\n")
     return vote
