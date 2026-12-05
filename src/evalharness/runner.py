@@ -385,6 +385,8 @@ def start(
     Raises:
         CaseSetError: when a pre-flight check refuses the run. Nothing runs then.
     """
+    # The command runs in its work folder, so each path it gets is absolute.
+    out = out.resolve()
     plan = Plan(load_cases(cases_dir), load_arms(arms_path), repeats, timeout_s, out)
     missing = [
         c.case_id for c in plan.cases if c.fixture is not None and not commit_exists(c.fixture)

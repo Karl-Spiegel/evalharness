@@ -153,6 +153,17 @@ def test_a_signal_kills_the_active_run_and_starts_no_other(tmp_path: Path, name:
     assert not (runs / "c2").exists()
 
 
+def test_a_relative_out_gives_the_command_absolute_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _case(tmp_path, "c1", "the prompt")
+    _arms(tmp_path, {"label": "a", "command": ["cat", "{prompt_file}"]})
+    monkeypatch.chdir(tmp_path)
+    argv = ["run", "--cases", "cases", "--arms", "arms.json", "--out", "out", "--timeout", "20"]
+    assert run(argv, io.StringIO(), io.StringIO()) == 0
+    assert _records(tmp_path, "a")[0]["response_text"] == "the prompt"
+
+
 def test_stdout_that_is_not_utf8_is_a_parse_error(tmp_path: Path) -> None:
     _case(tmp_path, "c1")
     record = _one(tmp_path, ["sh", "-c", "printf '\\377'"])
