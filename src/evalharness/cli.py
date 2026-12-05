@@ -6,7 +6,9 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import IO
 
+from evalharness.cases import CaseSetError
 from evalharness.records import finalize
+from evalharness.runner import start
 from evalharness.schema import RECORD_SCHEMA, load_schema
 from evalharness.verdict import RecordFileError, load_records, render
 
@@ -28,7 +30,16 @@ def run(argv: Sequence[str], stdout: IO[str], stderr: IO[str]) -> int:
     )
     finalize_parser.add_argument("--in", dest="source", type=Path, required=True)
     finalize_parser.add_argument("--out", dest="target", type=Path, required=True)
+    run_parser = commands.add_parser("run", help="run a case set against each arm; write records")
+    run_parser.add_argument("--cases", type=Path, required=True, help="the case set folder")
+    run_parser.add_argument("--arms", type=Path, required=True, help="the arm file (JSON)")
+    run_parser.add_argument("--out", type=Path, required=True, help="the output folder")
+    run_parser.add_argument("--timeout", type=float, required=True, help="seconds for each run")
+    run_parser.add_argument("--repeats", type=int, default=1, help="runs of each case and arm")
+    run_parser.add_argument("--jobs", type=int, default=1, help="runs at the same time")
     args = parser.parse_args(argv)
+    if args.command == "run":
+        return _run(args, stdout, stderr)
     schema = load_schema(RECORD_SCHEMA)
     if args.command == "records":
         try:
@@ -45,6 +56,37 @@ def run(argv: Sequence[str], stdout: IO[str], stderr: IO[str]) -> int:
         return 2
     stdout.write(render(a, b, args.label_a, args.label_b) + "\n")
     return 0
+
+
+def _run(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> int:
+    """Run the `run` command: 0 when each arm ran every case, 1 when one did not, 2 on refusal."""
+    if args.repeats < 1 or args.jobs < 1 or args.timeout <= 0:
+        stderr.write("error: --repeats and --jobs must be at least 1, --timeout above 0\n")
+        return 2
+    try:
+        plan, results, crashes = start(
+            args.cases,
+            args.arms,
+            args.out,
+            repeats=args.repeats,
+            jobs=args.jobs,
+            timeout_s=args.timeout,
+        )
+    except (CaseSetError, RecordFileError) as e:
+        stderr.write(f"error: {e}\n")
+        return 2
+    status = 0
+    for crash in crashes:
+        stderr.write(f"error: a run crashed and wrote no record: {crash}\n")
+    for label, result in results.items():
+        stdout.write(f"{label}: {result.records} {result.coverage}\n")
+        if result.cases_run < len(plan.cases):
+            stderr.write(
+                f"error: arm {label} ran {result.cases_run} of {len(plan.cases)} cases in full; "
+                "do not report it (protocol step 5)\n"
+            )
+            status = 1
+    return status
 
 
 def main(argv: Sequence[str] | None = None) -> int:

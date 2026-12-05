@@ -13,6 +13,7 @@ from pathlib import Path
 # The contract lives in the repository, not in the package; this path holds for a source checkout.
 CONTRACT = Path(__file__).parent.parent.parent / "docs" / "contract"
 RECORD_SCHEMA = CONTRACT / "record.schema.json"
+COVERAGE_SCHEMA = CONTRACT / "coverage.schema.json"
 
 type Json = bool | int | float | str | Sequence[Json] | Mapping[str, Json] | None
 type Schema = Mapping[str, Json]
