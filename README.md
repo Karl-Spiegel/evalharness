@@ -14,7 +14,7 @@ One record per case, per arm, per repeat. The full contract is `docs/contract/re
 
 - `case_id`, `arm`, `repeat`: which case, which configuration, which run.
 - `response_text` and `response_sha256`: the answer and its digest, or null for no answer.
-- `criteria`: one verdict per criterion, `pass`, `fail` or `unscored`, and whether it gates.
+- `criteria`: one verdict per criterion, `pass`, `fail` or `unscored`, and whether it gates. A criterion may also carry `votes`, the single votes of the judge in call order. The `verdict` stays the judge's decision.
 - `overall`: the case verdict, computed by the harness.
 - `judge`: the judge model and the digest of its prompt, or null when unjudged.
 - `cost`: a basis of `priced`, `self_hosted` or `unpriced`, and an amount only when priced.

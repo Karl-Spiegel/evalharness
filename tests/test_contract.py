@@ -1,10 +1,12 @@
 """The contract schemas parse, and every fixture record validates against the record schema."""
 
+import io
 import json
 from pathlib import Path
 
 import pytest
 
+from evalharness.cli import run
 from evalharness.schema import CONTRACT, Json, load_schema, validate
 
 SCHEMAS = ("record.schema.json", "coverage.schema.json")
@@ -86,3 +88,51 @@ def test_record_schema_rejects(path: str, value: Json, error: str) -> None:
     _set(record, path, value)
     errors = validate(record, load_schema(CONTRACT / "record.schema.json"))
     assert error in errors, errors
+
+
+def _with_votes(record: dict[str, Json], votes: Json) -> dict[str, Json]:
+    _set(record, "criteria.correctness.votes", votes)
+    return record
+
+
+def _record_errors(record: dict[str, Json]) -> list[str]:
+    return validate(record, load_schema(CONTRACT / "record.schema.json"))
+
+
+def test_record_without_votes_validates() -> None:
+    record = _first_fixture_record()
+    assert "votes" not in json.dumps(record), "the fixture line must keep the shape without votes"
+    assert _record_errors(record) == []
+
+
+def test_record_with_votes_validates() -> None:
+    record = _with_votes(_first_fixture_record(), ["pass", "fail", "unscored"])
+    assert _record_errors(record) == []
+
+
+@pytest.mark.parametrize("votes", [[], ["maybe"], ["pass", "yes"], "pass", [None]])
+def test_record_schema_rejects_bad_votes(votes: Json) -> None:
+    assert _record_errors(_with_votes(_first_fixture_record(), votes))
+
+
+def _verdict_output(a: Path, b: Path) -> str:
+    out, err = io.StringIO(), io.StringIO()
+    assert run(["verdict", "--a", str(a), "--b", str(b)], out, err) == 0, err.getvalue()
+    return out.getvalue()
+
+
+def test_verdict_line_is_the_same_with_votes_added(tmp_path: Path) -> None:
+    def add_votes(name: str) -> Path:
+        lines = []
+        for line in (FIXTURES / name).read_text(encoding="utf-8").splitlines():
+            record = json.loads(line)
+            for criterion in record["criteria"].values():
+                criterion["votes"] = [criterion["verdict"]]
+            lines.append(json.dumps(record))
+        path = tmp_path / name
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
+    plain = _verdict_output(FIXTURES / "arm-a.jsonl", FIXTURES / "arm-b.jsonl")
+    voted = _verdict_output(add_votes("arm-a.jsonl"), add_votes("arm-b.jsonl"))
+    assert voted == plain
