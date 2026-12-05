@@ -1,8 +1,9 @@
-"""The case set and the arm file of `evalharness run`: loading, checks and digests.
+"""The case set, the arm file and the judge file: loading, checks and digests.
 
 A case set is a folder with one folder for each case. A case folder holds `prompt.md`,
 `case.json` (the criteria and an optional fixture) and an optional `input/` folder. The arm
-file is a JSON list of arms. `docs/solvers.md` describes both formats.
+file is a JSON list of arms. `docs/solvers.md` describes both formats. The judge file is a JSON
+object; `docs/judge.md` describes it.
 """
 
 import hashlib
@@ -18,6 +19,9 @@ from evalharness.schema import Json
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 PLACEHOLDERS = frozenset({"prompt", "prompt_file", "work", "input", "output"})
 BRACED = re.compile(r"\{([A-Za-z_]+)\}")
+# The judge prompt template that the package ships; a judge file can name another one.
+DEFAULT_JUDGE_PROMPT = Path(__file__).parent / "judge-prompt.md"
+JUDGE_PLACEHOLDERS = frozenset({"criterion", "response"})
 COMMIT = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 
 
@@ -61,6 +65,18 @@ class Arm:
     command: tuple[str, ...]
     answer_file: str | None
     env: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class Judge:
+    """A judge: a command that reads one prompt on stdin, its model and provider, its template."""
+
+    command: tuple[str, ...]
+    model: str
+    provider: str | None
+    template: str
+    prompt_sha256: str
+    """The SHA-256 of the UTF-8 bytes of the template file, before the fill."""
 
 
 def _fail(where: object, message: str, field: str = "") -> CaseSetError:
@@ -223,3 +239,35 @@ def fixture_manifest_sha256(cases: Sequence[Case]) -> str | None:
     """Return the SHA-256 over each case id and its fixture commit; None when no case has one."""
     lines = [f"{c.case_id} {c.fixture.commit}\n" for c in cases if c.fixture is not None]
     return hashlib.sha256("".join(lines).encode()).hexdigest() if lines else None
+
+
+def load_judge(path: Path) -> Judge:
+    """Return the judge of a judge file; a relative `prompt` path is from the judge file."""
+    where = f"{path}: "
+    keys = frozenset({"command", "model", "provider", "prompt"})
+    fields = _object(_read_json(path), where, keys)
+    command = _template(fields.get("command"), f"{where}command")
+    if any(BRACED.search(part) for part in command):
+        raise _fail(where, "the judge reads its prompt on stdin; no placeholders", "command")
+    provider = fields.get("provider")
+    if provider is not None:
+        provider = _string(provider, f"{where}provider")
+    prompt = fields.get("prompt")
+    template_path = (
+        DEFAULT_JUDGE_PROMPT if prompt is None else path.parent / _string(prompt, f"{where}prompt")
+    )
+    try:
+        raw = template_path.read_bytes()
+        template = raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise _fail(template_path, str(e)) from e
+    missing = JUDGE_PLACEHOLDERS - set(BRACED.findall(template))
+    if missing:
+        raise _fail(template_path, f"the template lacks the placeholders {sorted(missing)}")
+    return Judge(
+        command,
+        _string(fields.get("model"), f"{where}model"),
+        provider,
+        template,
+        hashlib.sha256(raw).hexdigest(),
+    )

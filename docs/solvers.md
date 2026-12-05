@@ -74,7 +74,7 @@ A JSON list of arms:
 - A changed fixture is `tool_error`: the system under test changed the fixture through its tools, and the harness did not fail. The answer stays in the record. An untracked file in the clone is not a change.
 - The timeout kills the whole process group of the command, grandchildren included. stdout and stderr go to files, so a grandchild cannot hold the run open.
 - `wall_ms` runs from the start of the run to its record. `harness_ms` is `wall_ms` minus the time of the command: the clone, the copies and the checks.
-- Records are unjudged: each criterion is `unscored`, `judge` is null, `overall` is `unscored`, and the cost basis is `unpriced`.
+- Records are unjudged: each criterion is `unscored`, `judge` is null, `overall` is `unscored`, and the cost basis is `unpriced`. `evalharness judge` judges them (`docs/judge.md`).
 
 ## Order, resume and refusals
 
