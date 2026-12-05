@@ -6,6 +6,7 @@ exit status of the command. `record.json` in that folder marks the run as finish
 start skips it. The records are unjudged: each criterion is `unscored` and `judge` is null.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -13,12 +14,14 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from types import FrameType
 
 from evalharness.cases import (
     BRACED,
@@ -37,6 +40,24 @@ from evalharness.stats import Verdict
 from evalharness.verdict import load_records
 
 type FailureClass = str
+
+# The process of each active command. A signal handler kills each group and stops new starts.
+_active: set[subprocess.Popen[bytes]] = set()
+_lock = threading.Lock()
+_signals: list[int] = []  # the signals received; not empty means stop
+
+
+class Interrupted(Exception):  # noqa: N818 - the name states what happened, as KeyboardInterrupt
+    """A signal (args[0]) stopped the run; the active runs were killed and wrote no record."""
+
+
+def _interrupt(signum: int, _frame: FrameType | None) -> None:
+    """Stop new starts and kill the process group of each active command."""
+    _signals.append(signum)
+    with _lock:
+        for process in _active:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
 
 
 @dataclass(frozen=True)
@@ -150,13 +171,20 @@ def _execute(
             stderr=err,
             start_new_session=True,
         )
+        with _lock:
+            _active.add(process)
         try:
+            if _signals:  # the signal came before the add, so its handler did not see this group
+                os.killpg(process.pid, signal.SIGKILL)
             return process.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
             # The child is not reaped yet, so its process group id still names this group.
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
             return None
+        finally:
+            with _lock:
+                _active.discard(process)
 
 
 def _answer(arm: Arm, folder: Path) -> tuple[FailureClass, str | None]:
@@ -200,6 +228,8 @@ def _outcome(
     except OSError as e:
         (folder / "harness-error.txt").write_text(f"{e}\n", encoding="utf-8")
         return "framework_error", None, 0
+    if _signals:
+        raise Interrupted(_signals[0])
     command_ms = round((time.monotonic() - start) * 1000)
     (folder / "exit.json").write_text(
         json.dumps({"exit": status, "timed_out": status is None}) + "\n"
@@ -226,6 +256,8 @@ def run_one(plan: Plan, arm: Arm, case: Case, repeat: int) -> bool:
     folder = run_dir(plan, arm, case, repeat)
     if (folder / "record.json").exists():
         return False
+    if _signals:
+        raise Interrupted(_signals[0])
     if folder.exists():
         _remove(folder)
     folder.mkdir(parents=True)
@@ -266,10 +298,24 @@ def run_one(plan: Plan, arm: Arm, case: Case, repeat: int) -> bool:
 
 
 def execute(plan: Plan, jobs: int) -> list[str]:
-    """Run every unfinished run with at most jobs at a time; return one line for each crash."""
+    """Run every unfinished run with at most jobs at a time; return one line for each crash.
+
+    Raises:
+        Interrupted: when SIGINT or SIGTERM arrived. No run starts after it.
+    """
     runs = order(plan)
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = [pool.submit(run_one, plan, *run) for run in runs]
+    _signals.clear()
+    # A signal that the parent made the CLI ignore stays ignored, as with KeyboardInterrupt.
+    handled = [s for s in (signal.SIGINT, signal.SIGTERM) if signal.getsignal(s) != signal.SIG_IGN]
+    previous = {s: signal.signal(s, _interrupt) for s in handled}
+    try:
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            futures = [pool.submit(run_one, plan, *run) for run in runs]
+    finally:
+        for s, handler in previous.items():
+            signal.signal(s, handler)
+    if _signals:
+        raise Interrupted(_signals[0])
     crashes = []
     for (arm, case, repeat), future in zip(runs, futures, strict=True):
         error = future.exception()

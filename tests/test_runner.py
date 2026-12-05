@@ -2,6 +2,7 @@
 
 import io
 import json
+import signal
 import subprocess
 from pathlib import Path
 
@@ -136,6 +137,20 @@ def test_a_command_that_does_not_exist_is_a_framework_error(tmp_path: Path) -> N
     _case(tmp_path, "c1")
     record = _one(tmp_path, [str(tmp_path / "no-such-command")])
     assert (record["response_text"], record["failure_class"]) == (None, "framework_error")
+
+
+@pytest.mark.parametrize("name", ["INT", "TERM"])
+def test_a_signal_kills_the_active_run_and_starts_no_other(tmp_path: Path, name: str) -> None:
+    _case(tmp_path, "c1")
+    _case(tmp_path, "c2")
+    # The command signals the harness, then blocks on a FIFO that nothing writes until killed.
+    script = f'mkfifo held; kill -{name} "$PPID"; cat held'
+    _arms(tmp_path, {"label": "a", "command": ["sh", "-c", script]})
+    code, _, err = _start(tmp_path)
+    runs = tmp_path / "out" / "runs" / "a"
+    assert (code, "interrupted" in err) == (128 + getattr(signal, f"SIG{name}"), True)
+    assert not (runs / "c1" / "0" / "record.json").exists()
+    assert not (runs / "c2").exists()
 
 
 def test_stdout_that_is_not_utf8_is_a_parse_error(tmp_path: Path) -> None:

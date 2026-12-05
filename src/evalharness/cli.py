@@ -1,6 +1,7 @@
 """Command-line entry point. Parses arguments, builds dependencies, calls the library."""
 
 import argparse
+import signal
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -8,7 +9,7 @@ from typing import IO
 
 from evalharness.cases import CaseSetError
 from evalharness.records import finalize
-from evalharness.runner import start
+from evalharness.runner import Interrupted, start
 from evalharness.schema import RECORD_SCHEMA, load_schema
 from evalharness.verdict import RecordFileError, load_records, render
 
@@ -75,6 +76,10 @@ def _run(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> int:
     except (CaseSetError, RecordFileError) as e:
         stderr.write(f"error: {e}\n")
         return 2
+    except Interrupted as e:
+        name = signal.Signals(e.args[0]).name
+        stderr.write(f"error: interrupted by {name}; the killed runs wrote no record\n")
+        return 128 + e.args[0]
     status = 0
     for crash in crashes:
         stderr.write(f"error: a run crashed and wrote no record: {crash}\n")

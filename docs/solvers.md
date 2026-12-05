@@ -85,3 +85,4 @@ A JSON list of arms:
 - `OUT/run.json` holds the digests of the case set and the arm file. A start with another case set or arm file in the same `--out` is refused. More repeats are allowed.
 - A fixture commit that is not in its repository refuses the run before any command starts (exit 2).
 - A run that crashed the harness writes no record. Then its arm did not run every case: the command names the arm on stderr and exits 1 (protocol step 5). Start it again to finish the arm.
+- SIGINT or SIGTERM kills the process group of each active command and starts no new run. A killed run writes no record. The command exits 128 plus the signal number. A second start runs the killed runs again.
