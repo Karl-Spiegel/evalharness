@@ -288,7 +288,8 @@ def run_one(plan: Plan, arm: Arm, case: Case, repeat: int) -> bool:
         },
         "latency": {},
         "failure_class": failure,
-        "provenance": {**arm.provenance, "weights_digest": None},
+        # A command reports no served model, provider or sampling to the run: null, not a guess.
+        "provenance": dict.fromkeys(["served_model", "provider", "sampling", "weights_digest"]),
         "started_at": started_at,
     }
     wall_ms = round((time.monotonic() - start) * 1000)

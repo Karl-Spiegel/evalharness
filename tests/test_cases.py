@@ -99,9 +99,7 @@ ARM = {"label": "a", "command": ["echo", "{prompt}"]}
         ([{**ARM, "answer_file": "../x"}], ".answer_file"),
         ([{**ARM, "env": []}], ".env: not an object"),
         ([{**ARM, "env": {"A": 1}}], ".env.A"),
-        ([{**ARM, "provenance": {"model": "m"}}], "unknown keys"),
-        ([{**ARM, "provenance": {"provider": 3}}], ".provenance.provider"),
-        ([{**ARM, "provenance": {"sampling": "low"}}], ".sampling"),
+        ([{**ARM, "provenance": {"provider": "p"}}], "unknown keys ['provenance']"),
     ],
 )
 def test_a_bad_arm_file_is_refused_naming_the_field(
@@ -114,8 +112,3 @@ def test_a_bad_arm_file_is_refused_naming_the_field(
 def test_a_missing_arm_file_is_refused(tmp_path: Path) -> None:
     with pytest.raises(CaseSetError, match=re.escape("arms.json")):
         load_arms(tmp_path / "arms.json")
-
-
-def test_an_arm_states_its_provenance_and_the_rest_is_null(tmp_path: Path) -> None:
-    [arm] = load_arms(_arm_file(tmp_path, [{**ARM, "provenance": {"provider": "anthropic"}}]))
-    assert arm.provenance == {"provider": "anthropic", "sampling": None, "served_model": None}

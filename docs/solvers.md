@@ -40,16 +40,14 @@ A JSON list of arms:
 [
   {
     "label": "claude-haiku",
-    "command": ["claude", "-p", "--model", "haiku", "{prompt}"],
-    "provenance": {"served_model": "haiku", "provider": "anthropic", "sampling": null}
+    "command": ["claude", "-p", "--model", "haiku", "{prompt}"]
   },
   {
     "label": "codex-low",
     "command": ["codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only",
                 "-c", "model_reasoning_effort=low", "-C", "{work}", "{prompt}"],
     "answer_file": "answer.md",
-    "env": {"PATH": "/opt/stubs/bin:$PATH"},
-    "provenance": {"served_model": null, "provider": "openai", "sampling": {"model_reasoning_effort": "low"}}
+    "env": {"PATH": "/opt/stubs/bin:$PATH"}
   }
 ]
 ```
@@ -58,7 +56,7 @@ A JSON list of arms:
 - Placeholders: `{prompt}` (the prompt text), `{prompt_file}` (a file with the prompt), `{work}` (the clone, or an empty folder when the case has no fixture), `{input}` (the read-only input copy), `{output}` (an empty folder). Another name in braces is an error. Each path is absolute, also with a relative `--out`. The command runs in `{work}`, with stdin closed.
 - `answer_file` (optional): a path in `{output}`. When the command writes that file, it is the answer. Else stdout is the answer.
 - `env` (optional): extra environment. A value can use the placeholders and `$NAME` of the environment of the run. The run expands `$NAME` in the arm file text first, then fills the placeholders, so a `$` in the prompt reaches the command as written.
-- `provenance` (optional): what the arm states about its model, provider and sampling. A key that is absent is null. The run does not guess a value, and a CLI does not report its served model to the run.
+- Each record has `provenance` with `served_model`, `provider`, `sampling` and `weights_digest` null: a command does not report what served it, and the run does not guess.
 
 ## What each run writes
 

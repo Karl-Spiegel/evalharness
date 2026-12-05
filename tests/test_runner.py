@@ -77,7 +77,7 @@ def _repo(root: Path) -> tuple[Path, str, str]:
 
 def test_a_passing_run_writes_an_unjudged_record_that_validates(tmp_path: Path) -> None:
     _case(tmp_path, "c1", "the answer")
-    record = _one(tmp_path, ECHO, provenance={"served_model": "m1", "sampling": {"t": 0}})
+    record = _one(tmp_path, ECHO)
     assert record["response_text"] == "the answer"
     assert record["failure_class"] == "none"
     assert record["criteria"] == {
@@ -91,12 +91,10 @@ def test_a_passing_run_writes_an_unjudged_record_that_validates(tmp_path: Path) 
         "currency": None,
         "price_snapshot_date": None,
     }
-    assert record["provenance"] == {
-        "served_model": "m1",
-        "provider": None,
-        "sampling": {"t": 0},
-        "weights_digest": None,
-    }
+    # No provider reports what served the run, so each provenance field is null.
+    assert record["provenance"] == dict.fromkeys(
+        ["served_model", "provider", "sampling", "weights_digest"]
+    )
     assert validate(record, load_schema(RECORD_SCHEMA)) == []
 
 

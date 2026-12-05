@@ -19,7 +19,6 @@ NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 PLACEHOLDERS = frozenset({"prompt", "prompt_file", "work", "input", "output"})
 BRACED = re.compile(r"\{([A-Za-z_]+)\}")
 COMMIT = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
-PROVENANCE = frozenset({"served_model", "provider", "sampling"})
 
 
 class CaseSetError(Exception):
@@ -56,13 +55,12 @@ class Case:
 
 @dataclass(frozen=True)
 class Arm:
-    """One arm: a label, a command template, and what the arm states about itself."""
+    """One arm: a label, a command template, an optional answer file and extra environment."""
 
     label: str
     command: tuple[str, ...]
     answer_file: str | None
     env: Mapping[str, str]
-    provenance: Mapping[str, Json]
 
 
 def _fail(where: object, message: str, field: str = "") -> CaseSetError:
@@ -179,21 +177,9 @@ def _env(value: Json, where: str) -> dict[str, str]:
     return {name: _string(item, f"{where}.{name}") for name, item in value.items()}
 
 
-def _provenance(value: Json, where: str) -> dict[str, Json]:
-    """Return what the arm states about its model, provider and sampling; a missing key is null."""
-    fields = _object(value, where, PROVENANCE)
-    for key in ("served_model", "provider"):
-        if fields.get(key) is not None:
-            _string(fields.get(key), f"{where}.{key}")
-    sampling = fields.get("sampling")
-    if sampling is not None and not isinstance(sampling, Mapping):
-        raise _fail(where, "not an object or null", ".sampling")
-    return {key: fields.get(key) for key in sorted(PROVENANCE)}
-
-
 def _arm(value: Json, where: str) -> Arm:
     """Return one arm of the arm file."""
-    keys = frozenset({"label", "command", "answer_file", "env", "provenance"})
+    keys = frozenset({"label", "command", "answer_file", "env"})
     fields = _object(value, where, keys)
     label = _string(fields.get("label"), f"{where}.label")
     if not NAME.match(label):
@@ -208,7 +194,6 @@ def _arm(value: Json, where: str) -> Arm:
         _template(fields.get("command"), f"{where}.command"),
         answer_file,
         _env(fields.get("env", {}), f"{where}.env"),
-        _provenance(fields.get("provenance", {}), f"{where}.provenance"),
     )
 
 
