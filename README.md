@@ -50,7 +50,7 @@ The headline pass rate is passes over every case the arm ran. A case that failed
 - As an installed tool: a project in another language emits records with its own runner, then runs the CLI without a checkout, for example `uvx --from git+https://github.com/Karl-Spiegel/evalharness evalharness verdict --a a.jsonl --b b.jsonl`. `evalharness schema record` and `evalharness schema coverage` print the contract that the records must follow.
 - As a bootstrap: a new eval project copies the protocol (`docs/protocol.md`) and the rows of `docs/DECISIONS.md`.
 
-The schemas have one source, `docs/contract/`. The files in `src/evalharness/contract/` are symlinks to it, and the build puts the real files in the wheel.
+The wheel ships the schemas from `src/evalharness/contract/`. `docs/contract/` holds copies, and a test asserts that the two are byte-identical. A schema change edits both files.
 
 ## What is deliberately absent
 

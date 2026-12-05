@@ -145,3 +145,11 @@ def test_schema_command_prints_the_documented_schema(name: str) -> None:
     assert run(["schema", name], out, err) == 0, err.getvalue()
     documented = (DOCS_CONTRACT / f"{name}.schema.json").read_text(encoding="utf-8")
     assert out.getvalue() == documented
+
+
+@pytest.mark.parametrize("name", SCHEMAS)
+def test_shipped_schema_is_a_byte_identical_copy_of_the_documented_schema(name: str) -> None:
+    shipped = CONTRACT / name
+    # A checkout with core.symlinks=false turns a symlink into a file that holds a path.
+    assert not shipped.is_symlink()
+    assert shipped.read_bytes() == (DOCS_CONTRACT / name).read_bytes()

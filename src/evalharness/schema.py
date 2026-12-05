@@ -10,8 +10,8 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from pathlib import Path
 
-# The files in `contract/` are symlinks to `docs/contract/`, the one source. The build follows
-# them, so the wheel holds the real files and an installed tool needs no checkout.
+# The files in `contract/` are copies of `docs/contract/`; a test asserts that they are
+# byte-identical. The wheel ships them, so an installed tool needs no checkout.
 CONTRACT = Path(__file__).parent / "contract"
 RECORD_SCHEMA = CONTRACT / "record.schema.json"
 
