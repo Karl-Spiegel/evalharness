@@ -44,6 +44,14 @@ The headline pass rate is passes over every case the arm ran. A case that failed
 - The verdict command: `uv run evalharness verdict --a A.jsonl --b B.jsonl` prints one line that compares two arms.
 - The finalize command: `uv run evalharness records finalize --in X.jsonl --out Y.jsonl` sets `overall` in each record from its criteria by the rule above, and validates each record. A runner in another language writes the criteria only, so the rule lives in one place (`evalharness.records.overall`). An input `overall` that differs from the rule is an error. A failure names the file, the line and the field, exits 2, and writes no output file.
 
+## Three ways to use the kit
+
+- As a Python library: a Python project adds `evalharness` as a dependency and calls the package.
+- As an installed tool: a project in another language emits records with its own runner, then runs the CLI without a checkout, for example `uvx --from git+https://github.com/Karl-Spiegel/evalharness evalharness verdict --a a.jsonl --b b.jsonl`. `evalharness schema record` and `evalharness schema coverage` print the contract that the records must follow.
+- As a bootstrap: a new eval project copies the protocol (`docs/protocol.md`) and the rows of `docs/DECISIONS.md`.
+
+The schemas have one source, `docs/contract/`. The files in `src/evalharness/contract/` are symlinks to it, and the build puts the real files in the wheel.
+
 ## What is deliberately absent
 
 Each of these has its own issue. Nothing here stands in for them.

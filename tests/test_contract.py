@@ -11,6 +11,7 @@ from evalharness.schema import CONTRACT, Json, load_schema, validate
 
 SCHEMAS = ("record.schema.json", "coverage.schema.json")
 FIXTURES = Path(__file__).parent / "fixtures"
+DOCS_CONTRACT = Path(__file__).parent.parent / "docs" / "contract"
 DRAFT_2020_12 = "https://json-schema.org/draft/2020-12/schema"
 
 
@@ -136,3 +137,11 @@ def test_verdict_line_is_the_same_with_votes_added(tmp_path: Path) -> None:
     plain = _verdict_output(FIXTURES / "arm-a.jsonl", FIXTURES / "arm-b.jsonl")
     voted = _verdict_output(add_votes("arm-a.jsonl"), add_votes("arm-b.jsonl"))
     assert voted == plain
+
+
+@pytest.mark.parametrize("name", ["record", "coverage"])
+def test_schema_command_prints_the_documented_schema(name: str) -> None:
+    out, err = io.StringIO(), io.StringIO()
+    assert run(["schema", name], out, err) == 0, err.getvalue()
+    documented = (DOCS_CONTRACT / f"{name}.schema.json").read_text(encoding="utf-8")
+    assert out.getvalue() == documented
