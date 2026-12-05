@@ -8,7 +8,7 @@ from typing import IO
 
 from evalharness.records import finalize
 from evalharness.schema import CONTRACT, RECORD_SCHEMA, load_schema
-from evalharness.verdict import RecordFileError, load_records, render
+from evalharness.verdict import RecordFileError, UnknownCriterionError, load_records, render
 
 
 def run(argv: Sequence[str], stdout: IO[str], stderr: IO[str]) -> int:
@@ -21,6 +21,11 @@ def run(argv: Sequence[str], stdout: IO[str], stderr: IO[str]) -> int:
     verdict.add_argument("--b", type=Path, required=True, help="record JSONL file of arm B")
     verdict.add_argument("--label-a", default="A", help="label of arm A in the line")
     verdict.add_argument("--label-b", default="B", help="label of arm B in the line")
+    verdict.add_argument(
+        "--count",
+        metavar="CRITERION",
+        help="add a sign test over cases on the count of this criterion",
+    )
     records = commands.add_parser("records", help="work on record files")
     actions = records.add_subparsers(dest="action", required=True)
     finalize_parser = actions.add_parser(
@@ -45,10 +50,11 @@ def run(argv: Sequence[str], stdout: IO[str], stderr: IO[str]) -> int:
     try:
         a = load_records(args.a, schema)
         b = load_records(args.b, schema)
-    except RecordFileError as e:
+        line = render(a, b, args.label_a, args.label_b, args.count)
+    except (RecordFileError, UnknownCriterionError) as e:
         stderr.write(f"error: {e}\n")
         return 2
-    stdout.write(render(a, b, args.label_a, args.label_b) + "\n")
+    stdout.write(line + "\n")
     return 0
 
 

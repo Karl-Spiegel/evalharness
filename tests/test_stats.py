@@ -3,6 +3,7 @@
 import pytest
 
 from evalharness.stats import (
+    CountPairs,
     PairedFlips,
     TBound,
     Verdict,
@@ -10,8 +11,10 @@ from evalharness.stats import (
     cohen_kappa,
     exact_mcnemar,
     krippendorff_alpha,
+    paired_counts,
     paired_flips,
     paired_t_bound,
+    sign_test,
     single_run_rule,
 )
 
@@ -264,3 +267,64 @@ def test_paired_t_bound_at_99_percent_is_wider_than_at_95() -> None:
 def test_t_bound_clear_of_zero(mean: float, clear: bool) -> None:
     bound = TBound(n=10, df=9, mean=mean, half_width=0.5, confidence=0.95)
     assert bound.clear_of_zero is clear
+
+
+# Zar (1999), as given on Wikipedia, "Sign test": hind and foreleg lengths (cm) of 10 deer.
+ZAR_HIND = [142, 140, 144, 144, 142, 146, 149, 150, 142, 148]
+ZAR_FORE = [138, 136, 147, 139, 143, 141, 143, 145, 136, 146]
+
+
+def _once(values: list[int | None]) -> dict[str, dict[int, int | None]]:
+    """Return one count per case, all on repeat 0, keyed c0, c1, ..."""
+    return {f"c{i}": {0: v} for i, v in enumerate(values)}
+
+
+def test_sign_test_matches_zar_deer_legs() -> None:
+    # a = hind leg, b = foreleg: the foreleg is shorter in 8 deer, the hind leg in 2.
+    pairs = paired_counts(_once([*ZAR_HIND]), _once([*ZAR_FORE]))
+    assert pairs == CountPairs(a_fewer=2, b_fewer=8, ties=0, missing=0)
+    assert sign_test(pairs) == pytest.approx(0.109375, abs=1e-12)
+
+
+def test_sign_test_drops_a_tie_as_in_the_consumer_preference_example() -> None:
+    # Wikipedia, "Sign test", one-sided example: 8 prefer B, 1 prefers A, 1 has no preference.
+    # A preference is the lower count: one-sided p 0.01953125, two-sided twice that.
+    a = _once([1, 1, 1, 1, 1, 1, 1, 1, 0, 1])
+    b = _once([0, 0, 0, 0, 0, 0, 0, 0, 1, 1])
+    pairs = paired_counts(a, b)
+    assert pairs == CountPairs(a_fewer=1, b_fewer=8, ties=1, missing=0)
+    assert pairs.n_pairs == 10
+    assert sign_test(pairs) == pytest.approx(0.0390625, abs=1e-12)
+
+
+def test_sign_test_is_none_when_every_pair_ties() -> None:
+    pairs = paired_counts(_once([0, 2, 0]), _once([0, 2, 0]))
+    assert pairs == CountPairs(a_fewer=0, b_fewer=0, ties=3, missing=0)
+    assert sign_test(pairs) is None
+
+
+def test_a_missing_count_leaves_the_pairing_and_is_not_zero() -> None:
+    # Read as 0, c1 would be a tie and c2 a case where a has fewer.
+    a = _once([3, None, None])
+    b = _once([1, 0, 4])
+    pairs = paired_counts(a, {**b, "only-b": {0: 2}})
+    assert pairs == CountPairs(a_fewer=0, b_fewer=1, ties=0, missing=3)
+    assert sign_test(pairs) == pytest.approx(1.0)
+
+
+def test_paired_counts_compare_case_means_over_shared_repeats() -> None:
+    # c1: means 1 and 2 over repeats 0..2. c2: repeat 1 lacks a count in b, so only repeats 0
+    # and 2 pair: a 4/2, b 4/2, a tie (with repeat 1, a would have the higher mean).
+    # c3: a counted only repeat 0, b only repeat 1: no shared repeat, so missing.
+    a = {"c1": {0: 0, 1: 1, 2: 2}, "c2": {0: 1, 1: 5, 2: 3}, "c3": {0: 1, 1: None}}
+    b = {"c1": {0: 2, 1: 2, 2: 2}, "c2": {0: 2, 1: None, 2: 2}, "c3": {0: None, 1: 1}}
+    assert paired_counts(a, b) == CountPairs(a_fewer=1, b_fewer=0, ties=1, missing=1)
+
+
+def test_paired_counts_count_a_repeated_case_once() -> None:
+    once = paired_counts(_once([*ZAR_HIND]), _once([*ZAR_FORE]))
+    twice = paired_counts(
+        {f"c{i}": {0: v, 1: v} for i, v in enumerate(ZAR_HIND)},
+        {f"c{i}": {0: v, 1: v} for i, v in enumerate(ZAR_FORE)},
+    )
+    assert twice == once

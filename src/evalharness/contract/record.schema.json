@@ -83,6 +83,11 @@
             "type": "array",
             "minItems": 1,
             "items": { "enum": ["pass", "fail", "unscored"] }
+          },
+          "count": {
+            "description": "A count the criterion carries for this case, such as the findings of one kind. Absent or null when the criterion carries no count; null is not 0.",
+            "type": ["integer", "null"],
+            "minimum": 0
           }
         }
       }
