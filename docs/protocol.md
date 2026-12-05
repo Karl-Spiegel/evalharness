@@ -19,7 +19,11 @@ A report that skips a step says which step and why.
 
 8. **Interleave the arms.** Run the arms under comparison in alternation, not one after the other. Drift in the provider, the network, or the time of day then falls on every arm alike.
 
-9. **Measure the noise floor first.** Repeat one arm enough times to measure run-to-run variation before you trust a single-run difference. Measure quality noise and latency noise apart; one does not predict the other. To accept one step of a climb, read the exact McNemar test over the per-case flips, one pair per case across its repeats: the candidate must win more cases than it loses and the two-sided p must clear the threshold, so a significant loss rejects it. The repeat bound is the repeat-noise measure and is silent below several repeats.
+9. **Measure the noise floor first.** Repeat one arm enough times to measure run-to-run variation before you trust a single-run difference. Measure quality noise and latency noise apart; one does not predict the other. The repeat bound is the repeat-noise measure and is silent below several repeats. A climb is a series of rounds; each round tests one step against the configuration before it.
+   - **One step is one general change.** A step changes one thing, and the change is a rule that generalizes. A patch for one failing case fits that case and fails on fresh cases.
+   - **Rotate held-out cases into each round.** Each round runs on a sample that rotates held-out cases in, with a few carried-over cases to confirm that the earlier fix held. A fixed test part never enters a round, so it stays a fair measure of the final configuration. A climb that reuses one sample fits the sample, not the task.
+   - **Accept a step by the exact McNemar test.** Read the test over the per-case flips, one pair per case across its repeats: the candidate must win more cases than it loses and the two-sided p must clear the threshold, so a significant loss rejects it.
+   - **Stop at a seesaw.** A seesaw is an edit that fixes one failure and brings back another. The climb has then found its limit: the better of the two configurations is the answer. The next lever is another axis, such as the model or the decomposition of the task, not one more edit.
 
 10. **Keep one append-only campaign log.** Every run, check, and decision goes into one log, in order. A correction is a new entry that cites the entry it corrects; the old entry stays.
 
