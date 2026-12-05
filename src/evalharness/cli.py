@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import IO
 
+from evalharness.records import finalize
 from evalharness.schema import RECORD_SCHEMA, load_schema
 from evalharness.verdict import RecordFileError, load_records, render
 
@@ -20,8 +21,22 @@ def run(argv: Sequence[str], stdout: IO[str], stderr: IO[str]) -> int:
     verdict.add_argument("--b", type=Path, required=True, help="record JSONL file of arm B")
     verdict.add_argument("--label-a", default="A", help="label of arm A in the line")
     verdict.add_argument("--label-b", default="B", help="label of arm B in the line")
+    records = commands.add_parser("records", help="work on record files")
+    actions = records.add_subparsers(dest="action", required=True)
+    finalize_parser = actions.add_parser(
+        "finalize", help="set overall from the criteria and validate each record"
+    )
+    finalize_parser.add_argument("--in", dest="source", type=Path, required=True)
+    finalize_parser.add_argument("--out", dest="target", type=Path, required=True)
     args = parser.parse_args(argv)
     schema = load_schema(RECORD_SCHEMA)
+    if args.command == "records":
+        try:
+            finalize(args.source, args.target, schema)
+        except RecordFileError as e:
+            stderr.write(f"error: {e}\n")
+            return 2
+        return 0
     try:
         a = load_records(args.a, schema)
         b = load_records(args.b, schema)
