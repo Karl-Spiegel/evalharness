@@ -14,6 +14,7 @@ from pathlib import Path
 # byte-identical. The wheel ships them, so an installed tool needs no checkout.
 CONTRACT = Path(__file__).parent / "contract"
 RECORD_SCHEMA = CONTRACT / "record.schema.json"
+COVERAGE_SCHEMA = CONTRACT / "coverage.schema.json"
 
 type Json = bool | int | float | str | Sequence[Json] | Mapping[str, Json] | None
 type Schema = Mapping[str, Json]
